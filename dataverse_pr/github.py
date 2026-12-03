@@ -1,0 +1,193 @@
+"""Finding a pull request's build artifact and fetching files from its commit, through the gh CLI."""
+from __future__ import annotations
+
+import json
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+from .util import DvprError, run, say
+
+DEFAULT_REPO = "IQSS/dataverse"
+# Uploaded by the "Build Containers" job of IQSS/dataverse's .github/workflows/dataverse_tests.yml
+ARTIFACT = "dataverse-build"
+
+
+class NotFound(DvprError):
+    pass
+
+
+class NoArtifact(DvprError):
+    """CI has no images to reuse for this PR. reason is one of the REASON_* values."""
+
+    def __init__(self, reason: str, message: str, hint: str = "") -> None:
+        super().__init__(message, hint)
+        self.reason = reason
+
+
+REASON_NO_RUNS = "no-runs"
+REASON_BUILDING = "building"
+REASON_APPROVAL = "needs-approval"
+REASON_EXPIRED = "expired"
+REASON_NOT_PRODUCED = "not-produced"
+
+
+def api(path: str, *, raw: bool = False):
+    """GET a GitHub API path. Returns parsed JSON, or bytes with raw=True."""
+    cmd = ["gh", "api", path]
+    if raw:
+        cmd += ["-H", "Accept: application/vnd.github.raw"]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        err = proc.stderr.decode(errors="replace").strip()
+        # 422 is what GitHub answers for a commit it doesn't have
+        if "HTTP 404" in err or "HTTP 422" in err:
+            raise NotFound(f"Not found on GitHub: {path}")
+        raise DvprError(f"GitHub API request failed: {path}\n{err}",
+                        hint="Check that you're logged in with: gh auth status")
+    return proc.stdout if raw else json.loads(proc.stdout)
+
+
+@dataclass
+class PullRequest:
+    repo: str
+    number: int
+    title: str
+    state: str
+    merged: bool
+    head_sha: str
+    url: str
+
+
+def get_pr(repo: str, number: int) -> PullRequest:
+    try:
+        data = api(f"repos/{repo}/pulls/{number}")
+    except NotFound:
+        raise DvprError(f"{repo} has no pull request #{number}.") from None
+    return PullRequest(
+        repo=repo,
+        number=number,
+        title=data["title"],
+        state=data["state"],
+        merged=bool(data.get("merged_at")),
+        head_sha=data["head"]["sha"],
+        url=data["html_url"],
+    )
+
+
+@dataclass
+class Build:
+    run_id: int
+    run_url: str
+    workflow: str
+    size_bytes: int
+    expires_at: str
+
+
+def find_build(pr: PullRequest) -> Build:
+    """The newest unexpired dataverse-build artifact from the PR's CI runs on its current head commit.
+
+    Raises NoArtifact saying why there is none, in one sentence, with at most a link as its hint.
+    """
+    runs = api(f"repos/{pr.repo}/actions/runs?head_sha={pr.head_sha}&event=pull_request&per_page=100")
+    runs = sorted(runs["workflow_runs"], key=lambda r: r["created_at"], reverse=True)
+    if not runs:
+        raise NoArtifact(REASON_NO_RUNS, "No CI-built images: CI hasn't run on this commit.")
+
+    building, expired = [], []
+    for wf_run in runs:
+        artifacts = api(f"repos/{pr.repo}/actions/runs/{wf_run['id']}/artifacts?name={ARTIFACT}")["artifacts"]
+        live = [a for a in artifacts if not a["expired"]]
+        if live:
+            art = live[0]
+            return Build(
+                run_id=wf_run["id"],
+                run_url=wf_run["html_url"],
+                workflow=wf_run["name"],
+                size_bytes=art["size_in_bytes"],
+                expires_at=art["expires_at"],
+            )
+        if artifacts:
+            expired.append((wf_run, artifacts[0]))
+        elif wf_run["status"] != "completed":
+            building.append(wf_run)
+
+    if building:
+        raise NoArtifact(REASON_BUILDING, "No CI-built images yet: CI is still building this commit.",
+                         hint=building[0]["html_url"])
+    if expired:
+        wf_run, art = expired[0]
+        raise NoArtifact(REASON_EXPIRED, f"No CI-built images: they expired on {art['expires_at'][:10]}.",
+                         hint=f"Re-run CI to rebuild them: {wf_run['html_url']}")
+    if any(r["conclusion"] == "action_required" for r in runs):
+        raise NoArtifact(REASON_APPROVAL, "No CI-built images: CI is waiting for a maintainer to approve it.",
+                         hint=pr.url)
+    failed = [r for r in runs if r["conclusion"] not in ("success", "skipped", "neutral")]
+    if failed:
+        raise NoArtifact(REASON_NOT_PRODUCED, "No CI-built images: CI failed on this commit.",
+                         hint=failed[0]["html_url"])
+    raise NoArtifact(REASON_NOT_PRODUCED, "No CI-built images: CI didn't save any for this commit.")
+
+
+def download(repo: str, build: Build, dest: Path) -> None:
+    run(["gh", "run", "download", str(build.run_id), "-R", repo, "-n", ARTIFACT, "-D", str(dest)])
+
+
+def commit_exists(repo: str, sha: str) -> bool:
+    try:
+        api(f"repos/{repo}/commits/{sha}")
+        return True
+    except NotFound:
+        return False
+
+
+_trees: dict[tuple[str, str], dict[str, dict]] = {}
+
+GIT_FILE, GIT_EXECUTABLE = "100644", "100755"
+
+
+def tree(repo: str, ref: str) -> dict[str, dict]:
+    """path -> git tree entry (mode, type, sha) for every file in the commit. Fetched once per commit.
+
+    The git tree, unlike the contents API, has each file's mode: the stack runs scripts such as
+    conf/keycloak/setup-spi.sh straight from their mounts, so they must keep their executable bit."""
+    key = (repo, ref)
+    if key not in _trees:
+        data = api(f"repos/{repo}/git/trees/{ref}?recursive=1")
+        if data.get("truncated"):
+            raise DvprError(f"GitHub truncated the file list of {repo} at {ref[:8]}, so some files can't be found.")
+        _trees[key] = {e["path"]: e for e in data["tree"] if e["type"] == "blob"}
+    return _trees[key]
+
+
+def fetch(repo: str, ref: str, path: str, dest_root: Path) -> list[Path]:
+    """Fetch a file, or a directory recursively, from the repo at ref into dest_root/path, keeping modes."""
+    files = tree(repo, ref)
+    path = path.strip("/")
+    entries = [e for p, e in files.items() if p == path or p.startswith(path + "/")]
+    if not entries:
+        raise NotFound(f"{repo} has no {path} at {ref[:8]}.")
+    written: list[Path] = []
+    for entry in sorted(entries, key=lambda e: e["path"]):
+        if entry["mode"] not in (GIT_FILE, GIT_EXECUTABLE):
+            raise DvprError(f"Can't fetch {entry['path']} at {ref[:8]}: git mode {entry['mode']} "
+                            f"(a symlink or submodule) isn't supported.")
+        target = dest_root / entry["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(api(f"repos/{repo}/git/blobs/{entry['sha']}", raw=True))
+        target.chmod(0o755 if entry["mode"] == GIT_EXECUTABLE else 0o644)
+        written.append(target)
+    return written
+
+
+def read_build_info(path: Path) -> dict[str, str]:
+    info = {}
+    for line in path.read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            info[key.strip()] = value.strip()
+    for key in ("commit", "pr_head_sha", "run_id"):
+        if not info.get(key):
+            raise DvprError(f"build-info.txt in the {ARTIFACT} artifact has no {key}= line.",
+                            hint="The artifact's format changed: see dataverse_tests.yml, step \"Record build info\".")
+    return info
