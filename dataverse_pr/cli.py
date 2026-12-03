@@ -1,0 +1,82 @@
+"""gh dataverse-pr: run a Dataverse pull request's CI-built containers locally, and remove them after."""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+
+from . import doctor, github, stack, windows
+from .util import DvprError, detail, fail, ok, require_programs, say, step
+
+
+def pr_number(text: str) -> int:
+    """12345, #12345 or https://github.com/IQSS/dataverse/pull/12345"""
+    m = re.fullmatch(r"#?(\d+)|https://github\.com/[^/]+/[^/]+/pull/(\d+)(?:[/?#].*)?", text.strip())
+    if not m:
+        raise argparse.ArgumentTypeError(f"not a pull request number or URL: {text}")
+    return int(m.group(1) or m.group(2))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="gh dataverse-pr",
+        description="Start a Dataverse pull request's Docker images, the ones its CI built and tested, "
+                    "on this machine. Remove every trace of them when you're done.",
+    )
+    parser.add_argument("--repo", default=github.DEFAULT_REPO, help="repository (default: %(default)s)")
+    sub = parser.add_subparsers(dest="command", metavar="command")
+    sub.required = True
+
+    p = sub.add_parser("up", help="start a PR's stack from its CI artifact, or a local build")
+    p.add_argument("pr", type=pr_number, help="pull request number or URL")
+    p.add_argument("--auto-approve", action="store_true",
+                   help="answer yes to up's questions (building locally when CI has no images); "
+                        "warnings are still shown")
+    p = sub.add_parser("down", help="stop a PR's stack and remove everything it left behind")
+    p.add_argument("pr", type=pr_number, help="pull request number or URL")
+    sub.add_parser("status", help="list PR stacks on this machine")
+    sub.add_parser("doctor", help="check this machine has everything up needs (up runs this itself)")
+    return parser
+
+
+def run_doctor(repo: str) -> bool:
+    """The machine's requirements are the same for every PR. Only the ports come from the compose file,
+    which a PR can change; `up` checks those against the PR's own compose file."""
+    step("Checking this machine")
+    passed = doctor.report(doctor.run_checks(repo, "develop", "develop", stack.state_root()), verbose=True)
+    say("")
+    (ok if passed else fail)("Ready." if passed else "Not ready: fix the ✗ lines above.")
+    return passed
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if args.command == "status":
+            stack.status()
+            return 0
+        if args.command == "doctor":
+            return 0 if run_doctor(args.repo) else 1
+        if args.command == "up":
+            if not windows.confirm(auto_approve=args.auto_approve):
+                say("Not starting.")
+                return 1
+            try:
+                if not stack.up(args.repo, args.pr, auto_approve=args.auto_approve):
+                    return 1
+            except KeyboardInterrupt:
+                say(f"\nInterrupted. Remove what was started with: gh dataverse-pr down {args.pr}")
+                return 130
+        elif args.command == "down":
+            require_programs("docker")
+            stack.down(args.repo, args.pr)
+    except DvprError as e:
+        fail(e.message)
+        if e.hint:
+            detail(e.hint)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
