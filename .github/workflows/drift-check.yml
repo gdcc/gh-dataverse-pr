@@ -16,15 +16,14 @@ jobs:
   parse:
     name: Parse start-dataverse-stack on IQSS/dataverse develop
     runs-on: ubuntu-latest
+    # The oldest supported Python, which setup-python no longer provides on current runners
+    container: python:3.9-slim
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: "3.9"
       - name: Fetch action.yml from develop
-        run: |
-          set -euo pipefail
-          curl -fsSL -o action.yml \
-            https://raw.githubusercontent.com/IQSS/dataverse/develop/.github/actions/start-dataverse-stack/action.yml
+        run: >
+          python -c "import urllib.request; urllib.request.urlretrieve(
+          'https://raw.githubusercontent.com/IQSS/dataverse/develop/.github/actions/start-dataverse-stack/action.yml',
+          'action.yml')"
       - name: Parse it
         run: python -m dataverse_pr.ci_settings action.yml
