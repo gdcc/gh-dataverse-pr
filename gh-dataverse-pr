@@ -1,0 +1,44 @@
+#!/bin/sh
+# Entry point that `gh dataverse-pr` runs. The tool itself is Python, in dataverse_pr/ next to this
+# file; this launcher only finds a Python 3.9+ to run it with, and says so loudly when there isn't one.
+# Everything else, including `gh dataverse-pr doctor`, is in Python. Keep this file POSIX sh.
+set -eu
+
+# Follow symlinks to the checkout (`gh extension install .` links to it)
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+dir=$(cd "$(dirname "$self")" && pwd -P)
+
+found=""
+for py in python3 python; do
+  command -v "$py" >/dev/null 2>&1 || continue
+  # Windows' "python3" may be a Store stub that prints a message and fails: that counts as none
+  version=$("$py" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) || continue
+  if "$py" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
+    exec "$py" -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from dataverse_pr.cli import main; sys.exit(main())' "$dir" "$@"
+  fi
+  found="$found $py ($version)"
+done
+
+{
+  echo
+  echo "error: gh dataverse-pr needs Python 3.9 or newer."
+  if [ -n "$found" ]; then
+    echo "Found only:$found"
+  else
+    echo "No python3 or python found on your PATH."
+  fi
+  echo
+  echo "Install it, then run: gh dataverse-pr doctor"
+  echo "  Fedora/RHEL:    sudo dnf install python3"
+  echo "  Debian/Ubuntu:  sudo apt install python3"
+  echo "  macOS:          brew install python3  (or https://www.python.org/downloads/)"
+  echo
+} >&2
+exit 1
