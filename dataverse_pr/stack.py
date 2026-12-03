@@ -1,0 +1,471 @@
+"""up, down and status: one PR's Dataverse stack, from its CI artifact to nothing left behind.
+
+Everything a PR's stack leaves on the machine is one of:
+  - its working directory, $XDG_STATE_HOME/gh-dataverse-pr/pr-<N> (state.json, compose.json, conf files, WAR)
+  - Docker containers, volumes and networks of Compose project dvpr-<N>
+  - images tagged dvpr-<N>/..., and public images (postgres, solr...) that weren't here before `up`
+  - after a local build: the build cache records and buildx builders it created (see build.py)
+`down` removes all of them. state.json is written before anything else is created, so `down` works
+after a failed or interrupted `up` too.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import time
+import urllib.request
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from . import build, ci_settings, compose, doctor, github, images, lock
+from .doctor import port_in_use
+from .util import GREEN, ORANGE, RED, DvprError, ask, detail, ok, paint, run, say, step, warn
+
+READY_TIMEOUT = 15 * 60
+APP_PORT = 8080  # Dataverse's HTTP port inside its container
+
+
+def state_root() -> Path:
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(Path.home(), ".local", "state")
+    return Path(base) / "gh-dataverse-pr"
+
+
+def project_name(pr: int) -> str:
+    return f"dvpr-{pr}"
+
+
+@dataclass
+class State:
+    repo: str
+    pr: int
+    title: str = ""
+    project: str = ""
+    run_url: str = ""
+    commit: str = ""
+    url: str = ""
+    app_service: str = ""
+    # Host ports this PR's stack claims. Written under the lock before they're used, so no other
+    # `up` takes them; released when `down` deletes this state.
+    ports: list[int] = field(default_factory=list)
+    # "ci": images from the PR's CI artifact; "local": built on this machine
+    source: str = "ci"
+    build_label: str = ""
+    # Public images that `up` pulled, so `down` removes them again
+    pulled_images: list[str] = field(default_factory=list)
+    # The person's own gdcc/* images before up replaced their names; put back by `down` if up was
+    # interrupted before it could (restore_pending)
+    restore_tags: dict[str, str] = field(default_factory=dict)
+    restore_pending: bool = False
+    # What a local build left in Docker besides images
+    build_cache: list[str] = field(default_factory=list)
+    build_containers: list[str] = field(default_factory=list)
+    build_volumes: list[str] = field(default_factory=list)
+    build_images: list[str] = field(default_factory=list)
+    ready: bool = False
+
+    @property
+    def workdir(self) -> Path:
+        return state_root() / f"pr-{self.pr}"
+
+    @property
+    def compose_json(self) -> Path:
+        return self.workdir / "compose.json"
+
+    def save(self) -> None:
+        self.workdir.mkdir(parents=True, exist_ok=True)
+        (self.workdir / "state.json").write_text(json.dumps(asdict(self), indent=2) + "\n")
+
+    @classmethod
+    def load(cls, pr: int) -> State | None:
+        path = state_root() / f"pr-{pr}" / "state.json"
+        if not path.exists():
+            return None
+        return cls(**json.loads(path.read_text()))
+
+
+def all_states() -> list[State]:
+    root = state_root()
+    if not root.is_dir():
+        return []
+    found = []
+    for d in sorted(root.glob("pr-*")):
+        try:
+            state = State.load(int(d.name[3:]))
+        except (ValueError, json.JSONDecodeError, TypeError):
+            continue
+        if state:
+            found.append(state)
+    return found
+
+
+def check_docker() -> None:
+    if run(["docker", "info"], check=False).returncode != 0:
+        raise DvprError("Can't reach Docker.", hint="Is the Docker daemon running, and can you use it without sudo?")
+    if run(["docker", "compose", "version"], check=False).returncode != 0:
+        raise DvprError("Docker Compose isn't installed (docker compose version failed).")
+
+
+def api_version(url: str) -> str | None:
+    try:
+        with urllib.request.urlopen(f"{url}/api/info/version", timeout=5) as resp:
+            data = json.load(resp)
+    except Exception:
+        return None
+    if data.get("status") == "OK":
+        return data.get("data", {}).get("version", "?")
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
+# up
+# ---------------------------------------------------------------------------------------------
+
+def _check_no_other_stack(number: int) -> None:
+    """One PR at a time for now. Call under the lock when claiming."""
+    if State.load(number):
+        raise DvprError(f"PR #{number} has a stack left over from an earlier run that didn't finish.",
+                        hint=f"Remove it with: gh dataverse-pr down {number}")
+    others = [s for s in all_states() if s.pr != number]
+    if others:
+        raise DvprError(f"PR #{others[0].pr} is already up. For now, one PR runs at a time.",
+                        hint=f"Take it down first with: gh dataverse-pr down {others[0].pr}")
+
+
+def claimed_ports(except_pr: int) -> dict[int, int]:
+    """host port -> PR, for every other PR's claim."""
+    return {port: s.pr for s in all_states() if s.pr != except_pr for port in s.ports}
+
+
+def _claim_ports(state: State, ports: list[tuple[str, int, str, int]]) -> None:
+    """Claim these ports for the PR and save its state. Call with the lock held.
+
+    A claim is what stops another `up` taking a port before this one's stack binds it. The live check
+    catches programs outside this tool, such as your own docker-compose-dev.yml stack."""
+    others = claimed_ports(state.pr)
+    taken = [f"{port} (claimed by PR #{others[port]})" for _, port, _, _ in ports if port in others]
+    taken += [f"{port} for {svc} (held by {doctor.holder(port)})"
+              for svc, port, ip, _ in ports if port not in others and port_in_use(port, ip)]
+    if taken:
+        raise DvprError("Ports in use: " + ", ".join(taken))
+    state.ports = sorted({port for _, port, _, _ in ports})
+    state.save()
+
+def up(repo: str, number: int, *, auto_approve: bool = False) -> bool:
+    """Start the PR's stack. False if nothing was started because the person declined a local build."""
+    existing = State.load(number)
+    if existing and existing.ready and existing.url and api_version(existing.url):
+        ok(f"PR #{number} is already up at {existing.url}")
+        return True
+    _check_no_other_stack(number)  # again under the lock, before claiming ports
+
+    pr = github.get_pr(repo, number)
+    step(f"PR #{number}: {pr.title}")
+    if pr.state != "open":
+        warn(f"PR #{number} is {'merged' if pr.merged else 'closed'}.")
+
+    if not doctor.report(doctor.run_checks(repo, pr.head_sha, f"PR #{number}'s head", state_root())):
+        raise DvprError("This machine isn't ready: fix the lines above, then run up again.")
+
+    try:
+        ci_build = github.find_build(pr)
+    except github.NoArtifact as e:
+        ci_build = None
+        if not _offer_local_build(repo, pr, e, auto_approve):
+            say("Nothing was started.")
+            return False
+    else:
+        ok("Found CI-built images, reusing them")
+        detail(ci_build.run_url)
+
+    # Claim this PR's ports before the slow part (download or build), as published by its head.
+    # The merge commit's compose file can differ; they're claimed again before the stack starts.
+    head_ports = doctor.ports_at(repo, pr.head_sha)
+    with lock.held(state_root()):
+        _check_no_other_stack(number)
+        state = State(repo=repo, pr=number, title=pr.title, project=project_name(number),
+                      source="ci" if ci_build else "local", run_url=ci_build.run_url if ci_build else "")
+        _claim_ports(state, head_ports)
+    src = state.workdir / "src"
+
+    if ci_build:
+        ref, image_map = _images_from_artifact(state, ci_build, src)
+    else:
+        ref, image_map = _images_from_build(state, src)
+    _run_stack(state, ref, image_map, src)
+    return True
+
+
+def _offer_local_build(repo: str, pr: github.PullRequest, reason: github.NoArtifact, auto_approve: bool) -> bool:
+    """Explain why there's no artifact, check the build tools, and ask. True to build."""
+    warn(reason.message)
+    if reason.hint:
+        detail(reason.hint)
+    checks = doctor.check_build_tools(build.java_required(repo, pr.head_sha))
+    if not doctor.report(checks, ready="Ready to build locally"):
+        raise DvprError("Can't build locally: fix the lines above.")
+    if reason.reason == github.REASON_APPROVAL:
+        warn("Nobody has approved this PR's CI yet: building runs its code on this machine.")
+    say("")
+    return ask(f"Build the images locally instead? It takes {build.ESTIMATE}.", auto_approve=auto_approve)
+
+
+def _images_from_artifact(state: State, ci_build: github.Build, src: Path) -> tuple[str, dict[str, str]]:
+    work = state.workdir
+    step(f"Downloading CI's images ({ci_build.size_bytes / 1e9:.1f} GB)")
+    art = work / "artifact"
+    github.download(state.repo, ci_build, art)
+    info = github.read_build_info(art / "build-info.txt")
+
+    # The merge commit CI built is what the artifact's images contain. GitHub may have dropped it
+    # since if the base branch moved; the PR's head then gives the closest stack definition.
+    ref = info["commit"]
+    if not github.commit_exists(state.repo, ref):
+        warn(f"Merge commit {ref[:8]} is gone from GitHub: using the PR's head for the stack setup.")
+        ref = info["pr_head_sha"]
+    state.commit = ref
+    state.save()
+
+    step("Loading the images")
+    before = images.local_tags()
+    _remember_tags(state, before)
+    loaded = images.load(art / "images.tar.zst")
+    image_map = _adopt(state, loaded, before)
+    (art / "images.tar.zst").unlink()
+
+    _extract_war(art / "target-dataverse.tar.zst", src / compose.WAR_DIR)
+    shutil.rmtree(art, ignore_errors=True)
+    return ref, image_map
+
+
+def _images_from_build(state: State, src: Path) -> tuple[str, dict[str, str]]:
+    before = build.snapshot()
+    _remember_tags(state, before.tags)
+    try:
+        commit, label, built, war = build.build(state.repo, state.pr, state.workdir, before)
+    finally:
+        # Even after a failed build, `down` must find what it left in Docker
+        found = build.leftovers(before)
+        state.build_cache, state.build_containers = found.cache, found.containers
+        state.build_volumes, state.build_images = found.volumes, found.images
+        state.save()
+    state.commit = commit
+    state.build_label = label
+    state.save()
+    image_map = _adopt(state, built, before.tags)
+
+    (src / compose.WAR_DIR).mkdir(parents=True, exist_ok=True)
+    shutil.move(str(war), str(src / compose.WAR_DIR / "dataverse"))
+    build.remove_source(state.workdir)
+    return commit, image_map
+
+
+def _remember_tags(state: State, tags: dict[str, str]) -> None:
+    """Loading or building images replaces the person's gdcc/* images of the same names. Note what they
+    pointed to before that happens, so `down` can put them back even if `up` is interrupted."""
+    state.restore_tags = {ref: image_id for ref, image_id in tags.items() if ref.startswith("gdcc/")}
+    state.restore_pending = True
+    state.save()
+
+
+def _adopt(state: State, names: list[str], before: dict[str, str]) -> dict[str, str]:
+    mapping = images.adopt(names, before, state.pr)
+    state.restore_pending = False
+    state.save()
+    return {compose.normalize(k): v for k, v in mapping.items()}
+
+
+def _run_stack(state: State, ref: str, image_map: dict[str, str], src: Path) -> None:
+    """From images under per-PR names and a WAR in src/target: settings, compose file, start, configure."""
+    repo, number = state.repo, state.pr
+    action = github.fetch(repo, ref, ci_settings.ACTION_PATH, state.workdir / "ci")[0]
+    settings = ci_settings.parse(action.read_text())
+    github.fetch(repo, ref, compose.COMPOSE_FILE, src)
+    try:
+        github.fetch(repo, ref, compose.ENV_FILE, src)
+    except github.NotFound:
+        warn(f"No {compose.ENV_FILE} at {ref[:8]}: the compose file's variables will be blank.")
+    compose_path = src / compose.COMPOSE_FILE
+    compose_path.write_text(compose.maven_substitute(compose_path.read_text(), settings.maven_properties))
+
+    config = compose.render(src, state.project)
+    for path in compose.needed_files(config, src, set(image_map)):
+        github.fetch(repo, ref, path, src)
+    config = compose.rewrite(compose.render(src, state.project), src_dir=src, image_map=image_map)
+
+    app_image = image_map.get("gdcc/dataverse:unstable") or next(
+        (v for k, v in image_map.items() if k.startswith("gdcc/dataverse:")), "")
+    state.app_service = compose.service_with_image(config, app_image) or ""
+    if not state.app_service:
+        raise DvprError("Couldn't find the Dataverse service in the compose file (no service uses gdcc/dataverse).")
+    ports = compose.published_ports(config)
+    app_port = next((p[1] for p in ports if p[0] == state.app_service and p[3] == APP_PORT), None)
+    if app_port is None:
+        raise DvprError(f'The compose file doesn\'t publish port {APP_PORT} of service "{state.app_service}".')
+    state.url = f"http://localhost:{app_port}"
+
+    with lock.held(state_root()):
+        _claim_ports(state, ports)
+    compose.write(config, state.compose_json)
+    public = sorted({svc["image"] for svc in config["services"].values()
+                     if not svc["image"].startswith(images.tag_prefix(number))})
+    state.pulled_images = images.missing(public)
+    state.save()
+
+    step("Starting the stack")
+    run(compose.compose_cmd(state.project, state.compose_json, "up", "-d", "--quiet-pull"), capture=False)
+
+    step("Waiting for Dataverse (the first start takes a few minutes)")
+    _wait_ready(state)
+    _bootstrap(state, config)
+
+    for key, value in settings.admin_settings.items():
+        run(compose.compose_cmd(state.project, state.compose_json, "exec", "-T", state.app_service,
+                                "curl", "--fail-with-body", "-sS", "-X", "PUT", "-d", value,
+                                f"http://localhost:{APP_PORT}/api/admin/settings/{key}"))
+    ok(f"Applied CI's {len(settings.admin_settings)} settings")
+
+    state.ready = True
+    state.save()
+    say("")
+    say(paint(f"PR #{number} is up: {state.url}", GREEN))
+    detail("Log in as dataverseAdmin / admin1")
+    detail(_origin(state))
+    detail(f"When you're done: gh dataverse-pr down {number}")
+
+
+def _origin(state: State) -> str:
+    if state.source == "local":
+        return f"Built locally from {state.commit[:8]}, not by CI"
+    return f"Built by CI: {state.run_url}"
+
+
+def _extract_war(archive: Path, dest: Path) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    zstd = subprocess.Popen(["zstd", "-dc", str(archive)], stdout=subprocess.PIPE)
+    proc = subprocess.run(["tar", "-C", str(dest), "-xf", "-"], stdin=zstd.stdout, stderr=subprocess.PIPE)
+    zstd.stdout.close()
+    if zstd.wait() != 0 or proc.returncode != 0:
+        raise DvprError("Unpacking the WAR failed:\n" + proc.stderr.decode(errors="replace").strip())
+    if not (dest / "dataverse").is_dir():
+        raise DvprError("The artifact's target-dataverse.tar.zst has no dataverse/ directory.")
+
+
+def _wait_ready(state: State) -> None:
+    deadline = time.monotonic() + READY_TIMEOUT
+    next_note = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        version = api_version(state.url)
+        if version:
+            ok(f"Dataverse {version} is up")
+            return
+        if time.monotonic() >= next_note:
+            detail(f"still waiting ({int(READY_TIMEOUT - (deadline - time.monotonic())) // 60} min)")
+            next_note += 60
+        time.sleep(10)
+    logs = run(compose.compose_cmd(state.project, state.compose_json, "logs", "--tail", "40", state.app_service),
+               check=False).stdout.decode(errors="replace")
+    raise DvprError(f"Dataverse didn't answer within {READY_TIMEOUT // 60} minutes. Its last log lines:\n{logs}",
+                    hint=f"The stack is still there to look at. Remove it with: gh dataverse-pr down {state.pr}")
+
+
+def _bootstrap(state: State, config: dict) -> None:
+    """The bootstrap container creates the root collection and the admin user. It only waits a few
+    minutes for Dataverse, so on a slow first start it can give up: run it again if so."""
+    service = compose.service_running(config, "bootstrap.sh")
+    if not service:
+        warn("No bootstrap service in the compose file: skipping it.")
+        return
+    cid = run(compose.compose_cmd(state.project, state.compose_json, "ps", "-a", "-q", service)).stdout.decode().strip()
+    if not cid:
+        raise DvprError(f'The bootstrap container ("{service}") wasn\'t created.')
+    rc = run(["docker", "wait", cid]).stdout.decode().strip()
+    if rc != "0":
+        detail("bootstrap gave up before Dataverse was ready; running it again")
+        if run(["docker", "start", "-a", cid], capture=False, check=False).returncode != 0:
+            raise DvprError("Bootstrapping Dataverse failed twice.",
+                            hint=f"See its output with: docker logs {cid}")
+
+
+# ---------------------------------------------------------------------------------------------
+# down
+# ---------------------------------------------------------------------------------------------
+
+def down(repo: str, number: int) -> None:
+    check_docker()
+    state = State.load(number) or State(repo=repo, pr=number)
+    project = project_name(number)
+    label = f"label=com.docker.compose.project={project}"
+
+    step(f"Removing PR #{number}")
+    if state.compose_json.exists():
+        run(compose.compose_cmd(project, state.compose_json, "down", "-v", "--remove-orphans", "-t", "60"),
+            capture=False, check=False)
+    # Whatever Compose missed, or everything if compose.json is gone: find it by its project label.
+    for kind, ls in (("container", ["docker", "ps", "-aq", "--filter", label]),
+                     ("volume", ["docker", "volume", "ls", "-q", "--filter", label]),
+                     ("network", ["docker", "network", "ls", "-q", "--filter", label])):
+        ids = run(ls).stdout.decode().split()
+        if ids:
+            rm = ["docker", "rm", "-f"] if kind == "container" else ["docker", kind, "rm"]
+            run(rm + ids, check=False)
+
+    if state.restore_pending:
+        _restore_tags(state)
+    for ref in images.pr_tags(number):
+        run(["docker", "rmi", ref], check=False)
+    for ref in state.pulled_images:
+        if run(["docker", "rmi", ref], check=False).returncode != 0:
+            warn(f"Kept {ref}: something else is using it")
+
+    if state.build_cache or state.build_containers or state.build_volumes or state.build_images:
+        build.remove_leftovers(build.Leftovers(state.build_cache, state.build_containers,
+                                               state.build_volumes, state.build_images))
+
+    with lock.held(state_root()):
+        if state.workdir.exists():
+            shutil.rmtree(state.workdir)  # releases its port claim
+        lock.remove_root_if_empty(state_root())
+
+    leftovers = run(["docker", "ps", "-aq", "--filter", label]).stdout.decode().split()
+    if leftovers or images.pr_tags(number) or state.workdir.exists():
+        raise DvprError(f"Some of PR #{number}'s stack couldn't be removed.",
+                        hint="Run down again, or look for containers, images and volumes named dvpr-"
+                             f"{number}.")
+    ok(f"PR #{number} is gone")
+
+
+def _restore_tags(state: State) -> None:
+    """up was interrupted between loading or building images and renaming them: the gdcc/* names
+    point at this PR's images. Point them back at the person's own, or remove the ones they didn't have."""
+    for ref, image_id in images.local_tags().items():
+        if not ref.startswith("gdcc/") or state.restore_tags.get(ref) == image_id:
+            continue
+        if ref in state.restore_tags:
+            run(["docker", "tag", state.restore_tags[ref], ref], check=False)
+            ok(f"Restored your {ref}")
+        else:
+            run(["docker", "rmi", ref], check=False)
+
+
+# ---------------------------------------------------------------------------------------------
+# status
+# ---------------------------------------------------------------------------------------------
+
+def status() -> None:
+    states = all_states()
+    if not states:
+        say("No PR stacks.")
+        return
+    for state in states:
+        version = api_version(state.url) if state.url else None
+        if version:
+            health = paint(f"up, Dataverse {version}", GREEN)
+        elif state.ready:
+            health = paint("not answering", RED)
+        else:
+            health = paint("didn't finish starting", ORANGE)
+        say(f"#{state.pr}  {state.title}")
+        say(f"  {state.url or '-'}  {health}")
+        detail(_origin(state) if state.commit else "not built yet")
