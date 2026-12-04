@@ -27,6 +27,8 @@ If Python itself is missing or too old, the `gh-dataverse-pr` launcher, a small 
 
 **Windows isn't supported.** Dataverse's Docker setup constantly fails and misbehaves there. `up` shows a warning and asks before going on, and refuses when there's no terminal to ask on.
 
+**In a VMware VM, use a bridged network adapter, not NAT,** if you'll build PRs locally. VMware's NAT doesn't answer DNS over UDP, so builds can't download anything. Running CI's images works either way. See [Container DNS](#container-dns).
+
 ## How `up` works
 
 1. Runs the `doctor` checks.
@@ -63,19 +65,14 @@ A local build leaves no trace either. The source and Maven's repository (`-Dmave
 
 ### Container DNS
 
-The local build's builder container runs on Docker's default network, where containers ask the host's upstream DNS server directly, over UDP. On some networks that server only answers over TCP: a VMware NAT network's DNS proxy, for example. The host doesn't notice, because systemd-resolved falls back to TCP (`resolvectl show-server-state` shows "Verified feature level: TCP"); the build fails pulling its base image. `up` checks this before it offers a build.
+A local build needs containers on Docker's default network to resolve names: that's where it pulls base images and runs `apt-get`. Those containers ask your network's DNS server directly, over UDP. Some DNS servers only answer over TCP, VMware's NAT DNS proxy in particular. The host doesn't notice, because systemd-resolved falls back to TCP (`resolvectl show-server-state` shows "Verified feature level: TCP"), but even the host stalls whenever resolved retries UDP.
 
-One fix, on a systemd-resolved host: let resolved answer on Docker's bridge, and have containers ask it.
+`up` checks this before it offers a build and stops if containers can't resolve names; `gh dataverse-pr doctor` shows it too. The fix is the network, not Docker:
 
-```
-sudo mkdir -p /etc/systemd/resolved.conf.d
-printf '[Resolve]\nDNSStubListenerExtra=172.17.0.1\n' | sudo tee /etc/systemd/resolved.conf.d/docker.conf
-sudo systemctl restart systemd-resolved
-echo '{"dns": ["172.17.0.1"]}' | sudo tee /etc/docker/daemon.json   # merge by hand if the file exists
-sudo systemctl restart docker
-```
+- **VMware VM on NAT:** switch the VM's network adapter to bridged, so it uses your network's DNS directly. Restarting the VMware NAT service on the host can also bring UDP back.
+- **Elsewhere:** check that `nslookup example.com <your DNS server>` answers from the host. If it only answers with `nslookup -vc` (TCP), the server or something between you and it drops DNS over UDP.
 
-Running stacks don't need this: Compose puts them on their own networks, whose built-in DNS resolves through the host.
+Running CI's images doesn't need this: Compose puts the stack on its own networks, whose built-in DNS resolves through the host.
 
 ## What `down` removes
 
