@@ -101,6 +101,15 @@ class LeftoversTest(unittest.TestCase):
                 volumes=["buildx_buildkit_maven0_state"], images=["moby/buildkit:buildx-stable-1"]))
 
 
+class BuiltImagesTest(unittest.TestCase):
+    def test_only_new_or_changed_gdcc_images(self):
+        before = {"gdcc/dataverse:unstable": "old", "gdcc/base:6.13": "same", "postgres:17": "pg"}
+        after = {"gdcc/dataverse:unstable": "new", "gdcc/base:6.13": "same", "gdcc/configbaker:unstable": "cb",
+                 "postgres:17": "pg", "solr:9.11.0": "pulled", "moby/buildkit:buildx-stable-1": "pulled"}
+        self.assertEqual(build.built_images(before, after),
+                         ["gdcc/configbaker:unstable", "gdcc/dataverse:unstable"])
+
+
 class RestoreTagsTest(unittest.TestCase):
     def test_puts_the_persons_images_back_and_drops_new_names(self):
         state = stack.State(repo="r", pr=1, restore_tags={"gdcc/dataverse:unstable": "sha256:theirs"},
