@@ -43,7 +43,12 @@ def run_doctor(repo: str) -> bool:
     """The machine's requirements are the same for every PR. Only the ports come from the compose file,
     which a PR can change; `up` checks those against the PR's own compose file."""
     step("Checking this machine")
-    passed = doctor.report(doctor.run_checks(repo, "develop", "develop", stack.state_root()), verbose=True)
+    checks = doctor.run_checks(repo, "develop", "develop", stack.state_root())
+    # Only local builds need container DNS, so here it's a warning, not a failure
+    dns = doctor.check_container_dns()
+    if dns.result == doctor.FAIL:
+        dns.result = doctor.WARN
+    passed = doctor.report(checks + [dns], verbose=True)
     say("")
     (ok if passed else fail)("Ready." if passed else "Not ready: fix the ✗ lines above.")
     return passed
