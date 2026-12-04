@@ -411,6 +411,9 @@ def down(repo: str, number: int) -> None:
             rm = ["docker", "rm", "-f"] if kind == "container" else ["docker", kind, "rm"]
             run(rm + ids, check=False)
 
+    # The builder container uses an image of its own: remove it before the images
+    if state.build_containers:
+        run(["docker", "rm", "-f", *state.build_containers], check=False)
     if state.restore_pending:
         _restore_tags(state)
     for ref in images.pr_tags(number):
