@@ -6,7 +6,7 @@ mode (tasks/container-mode.yml) runs the same steps outside CI and checks the im
 
 What neither has to do, and this module does, is leave no trace. Everything the build writes on disk
 stays in the PR's working directory: the source, the Maven repository (-Dmaven.repo.local instead of
-~/.m2), Maven's config files (XDG_CONFIG_HOME: JGit, used to stamp the build with its commit, otherwise
+~/.m2), buildx's bookkeeping (its own --config instead of ~/.docker), Maven's config files (XDG_CONFIG_HOME: JGit, used to stamp the build with its commit, otherwise
 writes ~/.config/jgit) and the build output. What it leaves in Docker is found by comparing before and
 after, and recorded in the PR's state for `down`: build cache records, the buildx builder container
 the Maven plugin starts, its state volume, and images pulled to run it (moby/buildkit).
@@ -18,9 +18,12 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
 
 from . import compose, github, images
 from .util import DvprError, detail, ok, run, step, warn
@@ -38,8 +41,32 @@ class DockerSnapshot:
     builder_volumes: set[str]
 
 
+def docker_host() -> dict[str, str]:
+    """DOCKER_HOST for the current Docker context, for commands run with their own --config, which
+    would otherwise lose the context. Reading the context writes nothing."""
+    if os.environ.get("DOCKER_HOST"):
+        return {}
+    proc = run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], check=False)
+    host = proc.stdout.decode().strip()
+    return {"DOCKER_HOST": host} if proc.returncode == 0 and host else {}
+
+
+@contextmanager
+def buildx_cmd(config: Path | None = None) -> Iterator[tuple[list[str], dict[str, str]]]:
+    """`docker --config <dir>` and its environment, so buildx keeps its bookkeeping (current builder,
+    build history) out of ~/.docker: in config if given, else in a directory deleted afterwards."""
+    env = docker_host()
+    if config is not None:
+        config.mkdir(parents=True, exist_ok=True)
+        yield ["docker", "--config", str(config)], env
+        return
+    with tempfile.TemporaryDirectory(prefix="gh-dataverse-pr-docker-") as tmp:
+        yield ["docker", "--config", tmp], env
+
+
 def cache_ids() -> set[str]:
-    proc = run(["docker", "buildx", "du", "--format", "json"], check=False)
+    with buildx_cmd() as (docker, env):
+        proc = run(docker + ["buildx", "du", "--format", "json"], check=False, env=env)
     ids = set()
     for line in proc.stdout.decode().splitlines():
         line = line.strip()
@@ -125,8 +152,9 @@ def build_compose_images(src: Path, built: set[str], log: Path) -> list[str]:
         step(f"Building {image} for service {name}")
         dockerfile = str(Path(b["context"]) / b.get("dockerfile", "Dockerfile"))
         with log.open("ab") as out:
-            proc = subprocess.run(["docker", "build", "-t", image, "-f", dockerfile, b["context"]],
-                                  stdout=out, stderr=subprocess.STDOUT)
+            with buildx_cmd(src.parent / "docker-config") as (docker, env):
+                proc = subprocess.run(docker + ["build", "-t", image, "-f", dockerfile, b["context"]],
+                                      stdout=out, stderr=subprocess.STDOUT, env=dict(os.environ, **env))
         if proc.returncode != 0:
             raise DvprError(f"Building {image} failed.", hint=f"See the end of {log}")
         extra.append(image)
@@ -197,8 +225,9 @@ def remove_leftovers(found: Leftovers) -> None:
         run(["docker", "volume", "rm", *found.volumes], check=False)
     for ref in found.images:
         run(["docker", "rmi", ref], check=False)
-    for cache_id in found.cache:
-        run(["docker", "buildx", "prune", "-f", "--filter", f"id={cache_id}"], check=False)
+    with buildx_cmd() as (docker, env):
+        for cache_id in found.cache:
+            run(docker + ["buildx", "prune", "-f", "--filter", f"id={cache_id}"], check=False, env=env)
 
 
 def remove_source(workdir: Path) -> None:
