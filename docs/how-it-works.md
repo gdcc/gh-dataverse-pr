@@ -1,0 +1,49 @@
+# How it works
+
+## Where the images come from
+
+Every Dataverse PR that changes code runs the [Dataverse Tests](https://github.com/IQSS/dataverse/blob/develop/.github/workflows/dataverse_tests.yml) workflow. Its "Build Containers" job builds the images from the PR's merge commit and uploads them as the `dataverse-build` artifact:
+
+- `images.tar.zst`: the Docker images
+- `target-dataverse.tar.zst`: the exploded WAR
+- `build-info.txt`: the merge commit CI built, and its run
+
+`up` finds that artifact on the newest run for the PR's latest commit and downloads it with `gh run download`. It reads `build-info.txt`, then fetches from that same commit only what the stack needs: `docker-compose-dev.yml`, `.env`, the `conf/` files the compose file mounts, and CI's stack action. There's no clone.
+
+## Kept apart from your own setup
+
+- Images are loaded under per-PR names (`dvpr-12345/gdcc/dataverse:unstable`). If `docker load` replaced your own `gdcc/*` images, they're put back.
+- The stack runs as Compose project `dvpr-12345`. Container names are dropped, so they don't clash with your own `docker-compose-dev.yml` stack.
+- Bind mounts become named volumes in that project.
+- Everything else lives in `$XDG_STATE_HOME/gh-dataverse-pr/pr-12345` (`~/.local/state/...` by default), which `up` writes before it creates anything else. That's how `down` knows what to remove, even after a failed `up`.
+
+## Settings: the same as CI, read from CI
+
+The stack gets the settings CI's tests get. They're read at run time from the PR's own copy of [`.github/actions/start-dataverse-stack/action.yml`](https://github.com/IQSS/dataverse/blob/develop/.github/actions/start-dataverse-stack/action.yml), so a PR that changes them gets its own:
+
+- the `-Ddataverse.*` Maven properties on `mvn -Pct docker:start`, substituted into the compose file as the docker-maven-plugin does
+- the database settings CI PUTs to `/api/admin/settings` (`:BuiltinUsersKey`, `:AllowSignUp`, ...)
+
+**Known technical debt.** Those values live in the Bash of two `run:` steps, not in YAML fields. So the tool parses the YAML, then picks the values out of the scripts with patterns (`dataverse_pr/ci_settings.py`). That keeps everything inside this tool. The cost is that it breaks if CI rewrites those steps.
+
+It breaks loudly. If a step is missing or the patterns find nothing, `up` stops with an error instead of starting a stack with missing settings. The [CI Settings Drift Check](../.github/workflows/drift-check.yml) runs the parser against IQSS/dataverse develop every day, so a change shows up there first. One gap remains: a setting added in a different form in the same step is skipped without an error.
+
+The way out, when it's needed, is a data file in IQSS/dataverse that both the action and this tool read.
+
+## Ports
+
+Checking that a port is free isn't enough when two `up`s run at once: both would see 8080 free, and the loser would only find out after a 1 GB download or a 45-minute build. So `up` claims its ports.
+
+Under a short lock (`$XDG_STATE_HOME/gh-dataverse-pr/.lock`), it writes them into the PR's state file before it downloads or builds anything, and again just before starting the stack, in case the merge commit publishes different ones. Another `up` sees the claim even though nothing is listening yet. `down` deletes the state, which releases them. Programs outside this tool are caught by checking the port is free at both points.
+
+## Local builds
+
+The build follows CI's Build Containers job. It shallow-fetches `refs/pull/<N>/merge` (the PR's head if it has merge conflicts), builds the base image, then runs `mvn -Pct package`.
+
+To leave no trace:
+
+- Maven's repository is `-Dmaven.repo.local` in the working directory, not `~/.m2`.
+- JGit's config goes to the working directory (`XDG_CONFIG_HOME`), not `~/.config`.
+- buildx runs with its own `--config`, so `~/.docker` is untouched.
+- The source and Maven repository are deleted once the images exist.
+- The build cache records, buildx builders, volumes and helper images the build adds to Docker are recorded in the PR's state, and `down` removes exactly those.
