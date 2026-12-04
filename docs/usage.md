@@ -1,0 +1,128 @@
+# Usage guide
+
+## Before you start
+
+| You need | Check with |
+| --- | --- |
+| [GitHub CLI](https://cli.github.com), logged in | `gh auth status` |
+| Docker Engine (or Docker Desktop) with Compose v2 | `docker compose version` |
+| Python 3.9 or newer | `python3 --version` |
+| `zstd` and `tar` | `zstd --version` |
+| About 6 GB free for Docker, 2 GB for the download | |
+| 6 GB of memory for Docker | |
+
+Install `zstd` with your package manager: `sudo dnf install zstd`, `sudo apt install zstd` or `brew install zstd`.
+
+Then install the extension:
+
+```
+gh extension install gdcc/gh-dataverse-pr
+gh dataverse-pr doctor
+```
+
+`doctor` lists anything missing and how to fix it.
+
+## Start a PR: `up`
+
+```
+gh dataverse-pr up 12345
+```
+
+You can also pass `#12345` or `https://github.com/IQSS/dataverse/pull/12345`.
+
+`up`:
+
+1. Checks the machine (the same checks as `doctor`).
+1. Finds the images CI built for the PR's latest commit.
+1. Downloads them (about 1.1 GB) and starts the stack.
+1. Waits for Dataverse, then applies the same settings CI's tests use.
+
+The first start takes a few minutes. When it finishes:
+
+| What | Where |
+| --- | --- |
+| Dataverse | <http://localhost:8080> |
+| Log in | `dataverseAdmin` / `admin1` |
+
+If the PR is already up, `up` just prints its URL.
+
+If you interrupt `up` (Ctrl-C), run `down` for the same PR to clean up what it started.
+
+## See what's running: `status`
+
+```
+gh dataverse-pr status
+```
+
+Shows each PR's stack, whether it's healthy, and whether its images came from CI or a local build.
+
+## Stop and clean up: `down`
+
+```
+gh dataverse-pr down 12345
+```
+
+`down` removes:
+
+- the PR's containers, volumes and network
+- its images (`dvpr-12345/...`)
+- public images `up` pulled (postgres, solr, ...) that you didn't have before, unless something else now uses them
+- its working directory, `~/.local/state/gh-dataverse-pr/pr-12345`
+- after a local build: the build cache and buildx builder it added
+
+It doesn't touch anything that was there before. If you had your own `gdcc/dataverse` images, they're put back.
+
+`down` checks its work at the end and tells you if anything is left.
+
+## Building locally
+
+CI's images aren't always there. `up` tells you why:
+
+| `up` says | What to do |
+| --- | --- |
+| CI hasn't run on this commit | Maven Tests only runs when code or tests change. Build locally. |
+| CI is still building this commit | Wait for it, then run `up` again. |
+| CI is waiting for a maintainer to approve it | Ask a maintainer to approve the runs (fork PRs). |
+| they expired on ... | CI keeps them 7 days. Re-run the PR's workflow on GitHub. |
+| CI failed on this commit | Fix the PR, or build locally to see why. |
+| CI didn't save any for this commit | Merge develop into the PR to make CI build them, or build locally. |
+
+Then it offers to build the images on your machine:
+
+```
+Build the images locally instead? It takes about 30 to 45 minutes. [y/N]
+```
+
+Answer `y` to build. Anything else stops.
+
+A local build also needs:
+
+| You need | Check with |
+| --- | --- |
+| `git` | `git --version` |
+| Maven | `mvn --version` |
+| The JDK the PR uses (21 today) | `java -version` |
+| `docker buildx` | `docker buildx version` |
+| Containers that can resolve names | `gh dataverse-pr doctor` (see [Container DNS](troubleshooting.md#container-dns)) |
+
+`up` checks these before it asks. It warns you if nobody has approved the PR's CI yet: a build runs the PR's code on your machine.
+
+The build log is at `~/.local/state/gh-dataverse-pr/pr-12345/build.log`. Everything the build creates, including its Maven repository, stays out of `~/.m2` and `~/.docker`, and `down` removes it.
+
+### Without the prompt
+
+For scripts, answer yes up front:
+
+```
+gh dataverse-pr up 12345 --auto-approve
+```
+
+Warnings are still printed.
+
+## Other repositories
+
+To run a PR from a fork of Dataverse that has the same CI:
+
+```
+gh dataverse-pr --repo you/dataverse up 42
+```
