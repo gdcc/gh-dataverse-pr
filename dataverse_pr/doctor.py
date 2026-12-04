@@ -152,7 +152,7 @@ def java_major() -> int | None:
 DNS_PROBE_IMAGE = "busybox:stable"
 DNS_PROBE_NAME = "registry-1.docker.io"
 DNS_PROBE_TIMEOUT = 30
-DNS_FIX_URL = "https://github.com/gdcc/gh-dataverse-pr#container-dns"
+DNS_FIX_URL = "https://github.com/gdcc/gh-dataverse-pr/blob/main/docs/troubleshooting.md#container-dns"
 
 
 def check_container_dns() -> Check:
