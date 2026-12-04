@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import signal
 import sys
 
 from . import doctor, github, stack, windows
@@ -54,8 +55,17 @@ def run_doctor(repo: str) -> bool:
     return passed
 
 
+def _interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    # A closed terminal or `kill` stops up the way Ctrl-C does, so its cleanup still runs: what a build
+    # left in Docker is recorded for `down`, and the person's own images are put back.
+    signal.signal(signal.SIGTERM, _interrupt)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, _interrupt)
     try:
         if args.command == "status":
             stack.status()
