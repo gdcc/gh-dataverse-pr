@@ -181,8 +181,7 @@ def build(repo: str, number: int, workdir: Path, before: DockerSnapshot) -> tupl
     # The ct profile skips tests, and builds the app and configbaker images on top of the base image
     maven(src, m2, log, "Building Dataverse (2/2)", "-Pct", "-T", "1C", "package")
 
-    after = images.local_tags()
-    built = sorted(ref for ref, image_id in after.items() if before.tags.get(ref) != image_id)
+    built = built_images(before.tags, images.local_tags())
     built += build_compose_images(src, {compose.normalize(r) for r in built}, log)
     for needed in ("gdcc/dataverse:unstable", "gdcc/configbaker:unstable"):
         if needed not in built:
@@ -202,6 +201,14 @@ class Leftovers:
     # New images that aren't the build's own output (gdcc/*, handled by the tag restore and the
     # per-PR names): what was pulled to run the build, such as moby/buildkit for the builder
     images: list[str]
+
+
+def built_images(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """The images the build produced: gdcc/* names that are new or point at a new image, the same set
+    CI's artifact holds. Images the build only pulled (base images, moby/buildkit) aren't among them:
+    leftovers() finds those, for `down` to remove."""
+    return sorted(ref for ref, image_id in after.items()
+                  if ref.startswith("gdcc/") and before.get(ref) != image_id)
 
 
 def leftovers(before: DockerSnapshot) -> Leftovers:
