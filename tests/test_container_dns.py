@@ -24,10 +24,10 @@ class ContainerDnsTest(unittest.TestCase):
         result, _ = self.check(subprocess.CompletedProcess([], 0, ANSWER, b""))
         self.assertEqual(result.result, doctor.OK)
 
-    def test_timeout_fails_and_points_at_the_readme(self):
+    def test_timeout_fails_and_points_at_the_fix(self):
         result, calls = self.check(subprocess.TimeoutExpired("docker", 30))
         self.assertEqual(result.result, doctor.FAIL)
-        self.assertIn("Container DNS", result.hint)
+        self.assertIn(doctor.DNS_FIX_URL, result.hint)
         self.assertTrue(any(c[:3] == ["docker", "rm", "-f"] for c in calls))
 
     def test_server_address_alone_is_not_an_answer(self):
