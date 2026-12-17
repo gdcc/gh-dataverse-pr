@@ -8,7 +8,9 @@ Every Dataverse PR that changes code runs the [Dataverse Tests](https://github.c
 - `target-dataverse.tar.zst`: the exploded WAR
 - `build-info.txt`: the merge commit CI built, and its run
 
-`up` finds that artifact on the newest run for the PR's latest commit and downloads it with `gh run download`. It reads `build-info.txt`, then fetches from that same commit only what the stack needs: `docker-compose-dev.yml`, `.env`, the `conf/` files the compose file mounts, and CI's stack action. There's no clone.
+The same workflow runs when a commit is pushed to a branch such as `develop`, and uploads the same artifact, built from that commit. `build-info.txt` then has no PR head commit.
+
+`up` finds that artifact on the newest run for the PR's latest commit (its `pull_request` runs), or for a branch's latest commit (its `push` runs), and downloads it with `gh run download`. The artifact is uploaded before the run's tests finish, so `up` can use it while the run is still going. It reads `build-info.txt`, then fetches from that same commit only what the stack needs: `docker-compose-dev.yml`, `.env`, the `conf/` files the compose file mounts, and CI's stack action. There's no clone.
 
 ## Kept apart from your own setup
 
@@ -16,6 +18,7 @@ Every Dataverse PR that changes code runs the [Dataverse Tests](https://github.c
 - The stack runs as Compose project `dvpr-12345`. Container names are dropped, so they don't clash with your own `docker-compose-dev.yml` stack.
 - Bind mounts become named volumes in that project.
 - Everything else lives in `$XDG_STATE_HOME/gh-dataverse-pr/pr-12345` (`~/.local/state/...` by default), which `up` writes before it creates anything else. That's how `down` knows what to remove, even after a failed `up`.
+- A branch's stack uses its name in place of the number, made safe for Docker: `dvpr-develop`, and `branch-develop` for its state. A branch such as `updates/dv4` becomes `dvpr-updates-dv4`.
 
 ## Settings: the same as CI, read from CI
 
@@ -38,7 +41,7 @@ Under a short lock (`$XDG_STATE_HOME/gh-dataverse-pr/.lock`), it writes them int
 
 ## Local builds
 
-The build follows CI's Build Containers job. It shallow-fetches `refs/pull/<N>/merge` (the PR's head if it has merge conflicts), builds the base image, then runs `mvn -Pct package`.
+The build follows CI's Build Containers job. It shallow-fetches `refs/pull/<N>/merge` (the PR's head if it has merge conflicts), or `refs/heads/<branch>` for a branch, builds the base image, then runs `mvn -Pct package`.
 
 To leave no trace:
 
