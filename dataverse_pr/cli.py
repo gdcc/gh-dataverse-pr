@@ -1,4 +1,4 @@
-"""gh dataverse-pr: run a Dataverse pull request's CI-built containers locally, and remove them after."""
+"""gh dataverse-pr: run a Dataverse pull request's (or branch's) CI-built containers locally, and remove them after."""
 from __future__ import annotations
 
 import argparse
@@ -7,7 +7,7 @@ import signal
 import sys
 
 from . import doctor, github, stack, windows
-from .util import DvprError, detail, fail, ok, require_programs, say, step
+from .util import DvprError, Key, detail, fail, ok, require_programs, say, step
 
 
 def pr_number(text: str) -> int:
@@ -16,6 +16,19 @@ def pr_number(text: str) -> int:
     if not m:
         raise argparse.ArgumentTypeError(f"not a pull request number or URL: {text}")
     return int(m.group(1) or m.group(2))
+
+
+def target(text: str) -> Key:
+    """A pull request (see pr_number), or a branch by its name, such as develop."""
+    try:
+        return pr_number(text)
+    except argparse.ArgumentTypeError:
+        pass
+    name = text.strip()
+    # Git's own rules are looser, but this keeps names safe in API paths and refs
+    if re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", name) and ".." not in name and not name.startswith("-"):
+        return name
+    raise argparse.ArgumentTypeError(f"not a pull request number, URL or branch name: {text}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -28,14 +41,16 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", metavar="command")
     sub.required = True
 
-    p = sub.add_parser("up", help="start a PR's stack from its CI artifact, or a local build")
-    p.add_argument("pr", type=pr_number, help="pull request number or URL")
+    p = sub.add_parser("up", help="start a PR's or branch's stack from its CI artifact, or a local build")
+    p.add_argument("pr", type=target, metavar="target",
+                   help="pull request number or URL, or a branch name such as develop")
     p.add_argument("--auto-approve", action="store_true",
                    help="answer yes to up's questions (building locally when CI has no images); "
                         "warnings are still shown")
-    p = sub.add_parser("down", help="stop a PR's stack and remove everything it left behind")
-    p.add_argument("pr", type=pr_number, help="pull request number or URL")
-    sub.add_parser("status", help="list PR stacks on this machine")
+    p = sub.add_parser("down", help="stop a PR's or branch's stack and remove everything it left behind")
+    p.add_argument("pr", type=target, metavar="target",
+                   help="pull request number or URL, or a branch name such as develop")
+    sub.add_parser("status", help="list the stacks on this machine")
     sub.add_parser("doctor", help="check this machine has everything up needs (up runs this itself)")
     return parser
 
