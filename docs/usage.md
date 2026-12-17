@@ -48,13 +48,23 @@ If the PR is already up, `up` just prints its URL.
 
 If you interrupt `up` (Ctrl-C), run `down` for the same PR to clean up what it started.
 
+## Start a branch: `up develop`
+
+```
+gh dataverse-pr up develop
+```
+
+Works like a PR, for any branch: `up` uses the images CI built when the branch's latest commit was pushed. This is how to check what's been merged, all of it together, before a release. Stop it with `gh dataverse-pr down develop`.
+
+A branch's stack is named after the branch (`dvpr-develop`, `~/.local/state/gh-dataverse-pr/branch-develop`), so it never collides with a PR's.
+
 ## See what's running: `status`
 
 ```
 gh dataverse-pr status
 ```
 
-Shows each PR's stack, whether it's healthy, and whether its images came from CI or a local build.
+Shows each PR's or branch's stack, whether it's healthy, and whether its images came from CI or a local build.
 
 ## Stop and clean up: `down`
 
