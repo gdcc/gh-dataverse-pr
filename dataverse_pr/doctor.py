@@ -14,6 +14,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -182,6 +184,51 @@ def check_container_dns() -> Check:
     return Check("Container DNS", FAIL, "containers on Docker's default network can't resolve names",
                  f"Local builds need this. Common on VMs whose DNS only answers over TCP. "
                  f"How to fix: {DNS_FIX_URL}")
+
+
+REACH_PROBE_TIMEOUT = 10
+REACH_FIX_URL = "https://github.com/gdcc/gh-dataverse-pr/blob/main/docs/troubleshooting.md#containers-unreachable"
+
+
+def _answers(url: str, timeout: float) -> bool:
+    """True once url answers "ok", trying until timeout. A published port accepts connections even when
+    the container behind it can't be reached, so only an answer from the container counts."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=3) as resp:
+                if resp.read().strip() == b"ok":
+                    return True
+        except Exception:
+            pass
+        time.sleep(1)
+    return False
+
+
+def check_container_reachable() -> Check:
+    """Can this machine reach a container through a published port? `up` waits for Dataverse that way.
+    VPN clients such as Cisco Secure Client can drop all traffic to Docker's networks: the stack then
+    starts, but `up` never hears from it. Leaves no trace, like the DNS probe."""
+    had_image = _run(["docker", "image", "inspect", DNS_PROBE_IMAGE]).returncode == 0
+    name = f"gh-dataverse-pr-reach-{os.getpid()}"
+    started = reached = False
+    try:
+        started = _run(["docker", "run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::8080", DNS_PROBE_IMAGE,
+                        "sh", "-c", "mkdir /www && echo ok > /www/index.html && httpd -f -p 8080 -h /www"]
+                       ).returncode == 0
+        if started:
+            port = _run(["docker", "port", name, "8080"]).stdout.decode().strip().rpartition(":")[2]
+            reached = port.isdigit() and _answers(f"http://127.0.0.1:{port}/", REACH_PROBE_TIMEOUT)
+    finally:
+        _run(["docker", "rm", "-f", name])
+        if not had_image:
+            _run(["docker", "rmi", DNS_PROBE_IMAGE])
+    if not started:
+        return Check("Containers reachable", WARN, "not checked: the probe container didn't start")
+    if reached:
+        return Check("Containers reachable", OK, "a container's published port answers")
+    return Check("Containers reachable", FAIL, "a container's published port doesn't answer",
+                 f"Is a VPN connected? It can block traffic to Docker's networks. How to fix: {REACH_FIX_URL}")
 
 
 def check_build_tools(java_required: int) -> list[Check]:
