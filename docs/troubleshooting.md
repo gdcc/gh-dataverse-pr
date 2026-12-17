@@ -47,7 +47,9 @@ Local builds need containers to resolve names, to pull base images and install p
 
 Running CI's images doesn't need this. Only building does.
 
-**Cause:** containers ask your network's DNS server directly, over UDP. Some DNS servers only answer over TCP. Your host still works, because it falls back to TCP, so it looks like only Docker is broken.
+**Connected to a VPN?** Some VPN clients, such as Cisco Secure Client (AnyConnect), drop all traffic to and from Docker's networks. Disconnect it, or see [Containers unreachable](#containers-unreachable).
+
+**Otherwise, the cause:** containers ask your network's DNS server directly, over UDP. Some DNS servers only answer over TCP. Your host still works, because it falls back to TCP, so it looks like only Docker is broken.
 
 **VMware VM on NAT** (the most common case): VMware's NAT DNS proxy doesn't answer over UDP. Fix it either way:
 
