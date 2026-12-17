@@ -65,6 +65,20 @@ If only the second answers, something between you and that server drops DNS over
 
 Run `gh dataverse-pr doctor` again to confirm.
 
+## Containers unreachable
+
+`up` knows Dataverse is ready when it answers on its published port. `doctor` checks that this machine can reach a container that way, and `up` stops before downloading anything if it can't:
+
+```
+✗ Containers reachable: a container's published port doesn't answer
+```
+
+Without this, the stack starts but `up` waits for Dataverse until it gives up after 15 minutes.
+
+**Cause:** usually a VPN. Cisco Secure Client (AnyConnect) and some others drop all traffic that doesn't go through the tunnel, including traffic to Docker's networks. Containers can't reach the internet either, so their DNS lookups time out too.
+
+**Fix:** disconnect the VPN, or turn on its "Allow local (LAN) access" setting if your organization's profile allows it. Then run `gh dataverse-pr doctor` again to confirm.
+
 ## Windows
 
 Not supported. Dataverse's Docker setup misbehaves on Windows. `up` warns and asks before it goes on. Use a Linux machine or VM instead.
