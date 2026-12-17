@@ -1,10 +1,11 @@
-"""up, down and status: one PR's Dataverse stack, from its CI artifact to nothing left behind.
+"""up, down and status: one PR's (or branch's) Dataverse stack, from its CI artifact to nothing left behind.
 
 Everything a PR's stack leaves on the machine is one of:
   - its working directory, $XDG_STATE_HOME/gh-dataverse-pr/pr-<N> (state.json, compose.json, conf files, WAR)
   - Docker containers, volumes and networks of Compose project dvpr-<N>
   - images tagged dvpr-<N>/..., and public images (postgres, solr...) that weren't here before `up`
   - after a local build: the build cache records and buildx builders it created (see build.py)
+A branch's stack is the same with its name in place of the number: branch-develop, dvpr-develop.
 `down` removes all of them. state.json is written before anything else is created, so `down` works
 after a failed or interrupted `up` too.
 """
@@ -21,7 +22,7 @@ from pathlib import Path
 
 from . import build, ci_settings, compose, doctor, github, images, lock
 from .doctor import port_in_use
-from .util import GREEN, ORANGE, RED, DvprError, ask, detail, ok, paint, run, say, step, warn
+from .util import GREEN, ORANGE, RED, DvprError, Key, ask, detail, label, ok, paint, run, say, slug, step, warn
 
 READY_TIMEOUT = 15 * 60
 APP_PORT = 8080  # Dataverse's HTTP port inside its container
@@ -32,14 +33,18 @@ def state_root() -> Path:
     return Path(base) / "gh-dataverse-pr"
 
 
-def project_name(pr: int) -> str:
-    return f"dvpr-{pr}"
+def project_name(pr: Key) -> str:
+    return f"dvpr-{slug(pr)}"
+
+
+def state_dir(pr: Key) -> Path:
+    return state_root() / (f"pr-{pr}" if isinstance(pr, int) else f"branch-{slug(pr)}")
 
 
 @dataclass
 class State:
     repo: str
-    pr: int
+    pr: Key  # a PR's number, or a branch's name
     title: str = ""
     project: str = ""
     run_url: str = ""
@@ -67,7 +72,7 @@ class State:
 
     @property
     def workdir(self) -> Path:
-        return state_root() / f"pr-{self.pr}"
+        return state_dir(self.pr)
 
     @property
     def compose_json(self) -> Path:
@@ -78,8 +83,11 @@ class State:
         (self.workdir / "state.json").write_text(json.dumps(asdict(self), indent=2) + "\n")
 
     @classmethod
-    def load(cls, pr: int) -> State | None:
-        path = state_root() / f"pr-{pr}" / "state.json"
+    def load(cls, pr: Key) -> State | None:
+        return cls.read(state_dir(pr) / "state.json")
+
+    @classmethod
+    def read(cls, path: Path) -> State | None:
         if not path.exists():
             return None
         return cls(**json.loads(path.read_text()))
@@ -90,9 +98,9 @@ def all_states() -> list[State]:
     if not root.is_dir():
         return []
     found = []
-    for d in sorted(root.glob("pr-*")):
+    for d in sorted([*root.glob("pr-*"), *root.glob("branch-*")]):
         try:
-            state = State.load(int(d.name[3:]))
+            state = State.read(d / "state.json")
         except (ValueError, json.JSONDecodeError, TypeError):
             continue
         if state:
@@ -122,18 +130,18 @@ def api_version(url: str) -> str | None:
 # up
 # ---------------------------------------------------------------------------------------------
 
-def _check_no_other_stack(number: int) -> None:
+def _check_no_other_stack(number: Key) -> None:
     """One PR at a time for now. Call under the lock when claiming."""
     if State.load(number):
-        raise DvprError(f"PR #{number} has a stack left over from an earlier run that didn't finish.",
+        raise DvprError(f"{label(number)} has a stack left over from an earlier run that didn't finish.",
                         hint=f"Remove it with: gh dataverse-pr down {number}")
     others = [s for s in all_states() if s.pr != number]
     if others:
-        raise DvprError(f"PR #{others[0].pr} is already up. For now, one PR runs at a time.",
+        raise DvprError(f"{label(others[0].pr)} is already up. For now, one stack runs at a time.",
                         hint=f"Take it down first with: gh dataverse-pr down {others[0].pr}")
 
 
-def claimed_ports(except_pr: int) -> dict[int, int]:
+def claimed_ports(except_pr: Key) -> dict[int, Key]:
     """host port -> PR, for every other PR's claim."""
     return {port: s.pr for s in all_states() if s.pr != except_pr for port in s.ports}
 
@@ -144,7 +152,7 @@ def _claim_ports(state: State, ports: list[tuple[str, int, str, int]]) -> None:
     A claim is what stops another `up` taking a port before this one's stack binds it. The live check
     catches programs outside this tool, such as your own docker-compose-dev.yml stack."""
     others = claimed_ports(state.pr)
-    taken = [f"{port} (claimed by PR #{others[port]})" for _, port, _, _ in ports if port in others]
+    taken = [f"{port} (claimed by {label(others[port])})" for _, port, _, _ in ports if port in others]
     taken += [f"{port} for {svc} (held by {doctor.holder(port)})"
               for svc, port, ip, _ in ports if port not in others and port_in_use(port, ip)]
     if taken:
@@ -152,20 +160,24 @@ def _claim_ports(state: State, ports: list[tuple[str, int, str, int]]) -> None:
     state.ports = sorted({port for _, port, _, _ in ports})
     state.save()
 
-def up(repo: str, number: int, *, auto_approve: bool = False) -> bool:
-    """Start the PR's stack. False if nothing was started because the person declined a local build."""
+def up(repo: str, number: Key, *, auto_approve: bool = False) -> bool:
+    """Start the PR's or branch's stack. False if nothing was started because the person declined a local build."""
     existing = State.load(number)
     if existing and existing.ready and existing.url and api_version(existing.url):
-        ok(f"PR #{number} is already up at {existing.url}")
+        ok(f"{label(number)} is already up at {existing.url}")
         return True
     _check_no_other_stack(number)  # again under the lock, before claiming ports
 
-    pr = github.get_pr(repo, number)
-    step(f"PR #{number}: {pr.title}")
-    if pr.state != "open":
-        warn(f"PR #{number} is {'merged' if pr.merged else 'closed'}.")
+    if isinstance(number, int):
+        pr = github.get_pr(repo, number)
+        step(f"PR #{number}: {pr.title}")
+        if pr.state != "open":
+            warn(f"PR #{number} is {'merged' if pr.merged else 'closed'}.")
+    else:
+        pr = github.get_branch(repo, number)
+        step(f"{number} at {pr.head_sha[:8]}: {pr.title}")
 
-    if not doctor.report(doctor.run_checks(repo, pr.head_sha, f"PR #{number}'s head", state_root())):
+    if not doctor.report(doctor.run_checks(repo, pr.head_sha, f"{label(number)}'s head", state_root())):
         raise DvprError("This machine isn't ready: fix the lines above, then run up again.")
 
     try:
@@ -197,7 +209,7 @@ def up(repo: str, number: int, *, auto_approve: bool = False) -> bool:
     return True
 
 
-def _offer_local_build(repo: str, pr: github.PullRequest, reason: github.NoArtifact, auto_approve: bool) -> bool:
+def _offer_local_build(repo: str, pr: github.Source, reason: github.NoArtifact, auto_approve: bool) -> bool:
     """Explain why there's no artifact, check the build tools, and ask. True to build."""
     warn(reason.message)
     if reason.hint:
@@ -222,6 +234,8 @@ def _images_from_artifact(state: State, ci_build: github.Build, src: Path) -> tu
     # since if the base branch moved; the PR's head then gives the closest stack definition.
     ref = info["commit"]
     if not github.commit_exists(state.repo, ref):
+        if not info.get("pr_head_sha"):
+            raise DvprError(f"Commit {ref[:8]}, which CI built, is gone from GitHub.")
         warn(f"Merge commit {ref[:8]} is gone from GitHub: using the PR's head for the stack setup.")
         ref = info["pr_head_sha"]
     state.commit = ref
@@ -243,7 +257,7 @@ def _images_from_build(state: State, src: Path) -> tuple[str, dict[str, str]]:
     before = build.snapshot()
     _remember_tags(state, before.tags)
     try:
-        commit, label, built, war = build.build(state.repo, state.pr, state.workdir, before)
+        commit, build_label, built, war = build.build(state.repo, state.pr, state.workdir, before)
     finally:
         # Even after a failed build, `down` must find what it left in Docker
         found = build.leftovers(before)
@@ -251,7 +265,7 @@ def _images_from_build(state: State, src: Path) -> tuple[str, dict[str, str]]:
         state.build_volumes, state.build_images = found.volumes, found.images
         state.save()
     state.commit = commit
-    state.build_label = label
+    state.build_label = build_label
     state.save()
     image_map = _adopt(state, built, before.tags)
 
@@ -329,7 +343,7 @@ def _run_stack(state: State, ref: str, image_map: dict[str, str], src: Path) -> 
     state.ready = True
     state.save()
     say("")
-    say(paint(f"PR #{number} is up: {state.url}", GREEN))
+    say(paint(f"{label(number)} is up: {state.url}", GREEN))
     detail("Log in as dataverseAdmin / admin1")
     detail(_origin(state))
     detail(f"When you're done: gh dataverse-pr down {number}")
@@ -392,20 +406,20 @@ def _bootstrap(state: State, config: dict) -> None:
 # down
 # ---------------------------------------------------------------------------------------------
 
-def down(repo: str, number: int) -> None:
+def down(repo: str, number: Key) -> None:
     check_docker()
     state = State.load(number) or State(repo=repo, pr=number)
     project = project_name(number)
-    label = f"label=com.docker.compose.project={project}"
+    project_filter = f"label=com.docker.compose.project={project}"
 
-    step(f"Removing PR #{number}")
+    step(f"Removing {label(number)}")
     if state.compose_json.exists():
         run(compose.compose_cmd(project, state.compose_json, "down", "-v", "--remove-orphans", "-t", "60"),
             capture=False, check=False)
     # Whatever Compose missed, or everything if compose.json is gone: find it by its project label.
-    for kind, ls in (("container", ["docker", "ps", "-aq", "--filter", label]),
-                     ("volume", ["docker", "volume", "ls", "-q", "--filter", label]),
-                     ("network", ["docker", "network", "ls", "-q", "--filter", label])):
+    for kind, ls in (("container", ["docker", "ps", "-aq", "--filter", project_filter]),
+                     ("volume", ["docker", "volume", "ls", "-q", "--filter", project_filter]),
+                     ("network", ["docker", "network", "ls", "-q", "--filter", project_filter])):
         ids = run(ls).stdout.decode().split()
         if ids:
             rm = ["docker", "rm", "-f"] if kind == "container" else ["docker", kind, "rm"]
@@ -431,12 +445,12 @@ def down(repo: str, number: int) -> None:
             shutil.rmtree(state.workdir)  # releases its port claim
         lock.remove_root_if_empty(state_root())
 
-    leftovers = run(["docker", "ps", "-aq", "--filter", label]).stdout.decode().split()
+    leftovers = run(["docker", "ps", "-aq", "--filter", project_filter]).stdout.decode().split()
     if leftovers or images.pr_tags(number) or state.workdir.exists():
-        raise DvprError(f"Some of PR #{number}'s stack couldn't be removed.",
-                        hint="Run down again, or look for containers, images and volumes named dvpr-"
-                             f"{number}.")
-    ok(f"PR #{number} is gone")
+        raise DvprError(f"Some of {label(number)}'s stack couldn't be removed.",
+                        hint="Run down again, or look for containers, images and volumes named "
+                             f"{project_name(number)}.")
+    ok(f"{label(number)} is gone")
 
 
 def _restore_tags(state: State) -> None:
@@ -459,7 +473,7 @@ def _restore_tags(state: State) -> None:
 def status() -> None:
     states = all_states()
     if not states:
-        say("No PR stacks.")
+        say("No stacks.")
         return
     for state in states:
         version = api_version(state.url) if state.url else None
@@ -469,6 +483,6 @@ def status() -> None:
             health = paint("not answering", RED)
         else:
             health = paint("didn't finish starting", ORANGE)
-        say(f"#{state.pr}  {state.title}")
+        say(f"{label(state.pr)}  {state.title}")
         say(f"  {state.url or '-'}  {health}")
         detail(_origin(state) if state.commit else "not built yet")

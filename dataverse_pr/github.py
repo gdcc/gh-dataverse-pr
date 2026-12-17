@@ -1,10 +1,11 @@
-"""Finding a pull request's build artifact and fetching files from its commit, through the gh CLI."""
+"""Finding a pull request's or branch's build artifact and fetching files from its commit, through the gh CLI."""
 from __future__ import annotations
 
 import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Union
 
 from .util import DvprError, run, say
 
@@ -76,6 +77,34 @@ def get_pr(repo: str, number: int) -> PullRequest:
 
 
 @dataclass
+class Branch:
+    repo: str
+    name: str
+    title: str  # the head commit's subject line
+    head_sha: str
+    url: str
+
+
+def get_branch(repo: str, name: str) -> Branch:
+    try:
+        data = api(f"repos/{repo}/branches/{name}")
+    except NotFound:
+        raise DvprError(f"{repo} has no branch {name}.") from None
+    commit = data["commit"]
+    return Branch(
+        repo=repo,
+        name=name,
+        title=commit["commit"]["message"].split("\n", 1)[0],
+        head_sha=commit["sha"],
+        url=f"https://github.com/{repo}/tree/{name}",
+    )
+
+
+# What a stack is built from
+Source = Union[PullRequest, Branch]
+
+
+@dataclass
 class Build:
     run_id: int
     run_url: str
@@ -84,12 +113,15 @@ class Build:
     expires_at: str
 
 
-def find_build(pr: PullRequest) -> Build:
-    """The newest unexpired dataverse-build artifact from the PR's CI runs on its current head commit.
+def find_build(pr: Source) -> Build:
+    """The newest unexpired dataverse-build artifact from CI's runs on the PR's or branch's head commit.
 
-    Raises NoArtifact saying why there is none, in one sentence, with at most a link as its hint.
+    A PR's images come from its pull_request runs, which build its merge commit; a branch's from the
+    push runs on its head. Raises NoArtifact saying why there is none, in one sentence, with at most
+    a link as its hint.
     """
-    runs = api(f"repos/{pr.repo}/actions/runs?head_sha={pr.head_sha}&event=pull_request&per_page=100")
+    event = "pull_request" if isinstance(pr, PullRequest) else "push"
+    runs = api(f"repos/{pr.repo}/actions/runs?head_sha={pr.head_sha}&event={event}&per_page=100")
     runs = sorted(runs["workflow_runs"], key=lambda r: r["created_at"], reverse=True)
     if not runs:
         raise NoArtifact(REASON_NO_RUNS, "No CI-built images: CI hasn't run on this commit.")
@@ -186,7 +218,8 @@ def read_build_info(path: Path) -> dict[str, str]:
         key, sep, value = line.partition("=")
         if sep:
             info[key.strip()] = value.strip()
-    for key in ("commit", "pr_head_sha", "run_id"):
+    # pr_head_sha is blank in a branch's (push) artifact
+    for key in ("commit", "run_id"):
         if not info.get(key):
             raise DvprError(f"build-info.txt in the {ARTIFACT} artifact has no {key}= line.",
                             hint="The artifact's format changed: see dataverse_tests.yml, step \"Record build info\".")

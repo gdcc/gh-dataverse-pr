@@ -26,7 +26,8 @@ from pathlib import Path
 from typing import Iterator
 
 from . import compose, github, images
-from .util import DvprError, detail, ok, run, step, warn
+from .util import DvprError, Key, detail, ok, run, step, warn
+from .util import label as key_label
 
 ESTIMATE = "about 30 to 45 minutes"
 BUILDER_PREFIX = "buildx_buildkit_"
@@ -97,13 +98,15 @@ def java_required(repo: str, ref: str) -> int:
     return int(m.group(1))
 
 
-def fetch_source(repo: str, number: int, dest: Path) -> tuple[str, str]:
-    """Shallow-fetch the PR's merge commit, as CI checks it out. Returns (commit, what it is)."""
+def fetch_source(repo: str, number: Key, dest: Path) -> tuple[str, str]:
+    """Shallow-fetch the PR's merge commit, or the branch's head, as CI checks it out. Returns (commit, what it is)."""
     dest.mkdir(parents=True, exist_ok=True)
     run(["git", "init", "-q", str(dest)])
     url = f"https://github.com/{repo}.git"
-    label = f"refs/pull/{number}/merge"
+    label = f"refs/pull/{number}/merge" if isinstance(number, int) else f"refs/heads/{number}"
     proc = run(["git", "-C", str(dest), "fetch", "-q", "--depth", "1", url, label], check=False)
+    if proc.returncode != 0 and not isinstance(number, int):
+        raise DvprError(f"Couldn't fetch {label} from {repo}.")
     if proc.returncode != 0:
         # No merge ref: the PR has conflicts with its base branch, or is closed
         warn("The PR has merge conflicts: building its head, without develop's latest changes.")
@@ -161,7 +164,7 @@ def build_compose_images(src: Path, built: set[str], log: Path) -> list[str]:
     return extra
 
 
-def build(repo: str, number: int, workdir: Path, before: DockerSnapshot) -> tuple[str, str, list[str], Path]:
+def build(repo: str, number: Key, workdir: Path, before: DockerSnapshot) -> tuple[str, str, list[str], Path]:
     """Build the PR's images and WAR. Returns (commit, ref label, image names built, exploded WAR dir).
 
     The images end up under their usual names (gdcc/dataverse:unstable...), like after `docker load`;
@@ -171,7 +174,7 @@ def build(repo: str, number: int, workdir: Path, before: DockerSnapshot) -> tupl
     m2 = workdir / "build" / "m2"
     log = workdir / "build.log"
 
-    step("Fetching the PR's source")
+    step(f"Fetching {key_label(number)}'s source")
     commit, label = fetch_source(repo, number, src)
     detail(f"{commit[:8]}. Build log: {log}")
 
