@@ -9,11 +9,11 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from .util import DvprError, run
+from .util import DvprError, Key, run, slug
 
 
-def tag_prefix(pr: int) -> str:
-    return f"dvpr-{pr}/"
+def tag_prefix(pr: Key) -> str:
+    return f"dvpr-{slug(pr)}/"
 
 
 def local_tags() -> dict[str, str]:
@@ -43,7 +43,7 @@ def load(images_tar_zst: Path) -> list[str]:
     return names
 
 
-def adopt(loaded: list[str], before: dict[str, str], pr: int) -> dict[str, str]:
+def adopt(loaded: list[str], before: dict[str, str], pr: Key) -> dict[str, str]:
     """Give each loaded image its per-PR name and restore the original names. Returns original -> per-PR."""
     mapping = {}
     for name in loaded:
@@ -57,7 +57,7 @@ def adopt(loaded: list[str], before: dict[str, str], pr: int) -> dict[str, str]:
     return mapping
 
 
-def pr_tags(pr: int) -> list[str]:
+def pr_tags(pr: Key) -> list[str]:
     return [ref for ref in local_tags() if ref.startswith(tag_prefix(pr))]
 
 
