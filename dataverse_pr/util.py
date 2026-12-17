@@ -2,10 +2,27 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
-from typing import Mapping, Sequence
+from typing import Mapping, Sequence, Union
+
+
+# What a stack runs: a pull request's number, or a branch's name such as "develop"
+Key = Union[int, str]
+
+
+def slug(key: Key) -> str:
+    """The key as it goes into Docker names (dvpr-<slug>), which allow only lowercase letters, digits and dashes."""
+    if isinstance(key, int):
+        return str(key)
+    return re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")
+
+
+def label(key: Key) -> str:
+    """How messages name a stack: "PR #12345", or a branch by its name."""
+    return f"PR #{key}" if isinstance(key, int) else key
 
 
 class DvprError(Exception):
