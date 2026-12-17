@@ -314,6 +314,8 @@ def run_checks(repo: str, ref: str, label: str, state_root: Path) -> list[Check]
         checks.append(check_gh_auth())
     info = docker_info() if shutil.which("docker") else None
     checks += check_docker(info)
+    if info is not None and info.get("ServerVersion") is not None:
+        checks.append(check_container_reachable())
     checks.append(check_workdir_space(state_root))
     if have_gh and info is not None and all(c.result != FAIL for c in checks if c.name == "gh logged in"):
         checks.append(check_ports(repo, ref, label))
