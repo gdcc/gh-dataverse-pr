@@ -182,7 +182,7 @@ def check_container_dns() -> Check:
     if resolved:
         return Check("Container DNS", OK, "containers on Docker's default network can resolve names")
     return Check("Container DNS", FAIL, "containers on Docker's default network can't resolve names",
-                 f"Local builds need this. Common on VMs whose DNS only answers over TCP. "
+                 f"Local builds need this. Common with a VPN connected, or on VMs whose DNS only answers over TCP. "
                  f"How to fix: {DNS_FIX_URL}")
 
 
