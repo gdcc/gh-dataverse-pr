@@ -157,13 +157,30 @@ DNS_PROBE_TIMEOUT = 30
 DNS_FIX_URL = "https://github.com/gdcc/gh-dataverse-pr/blob/main/docs/troubleshooting.md#container-dns"
 
 
+DNS_PULL_TIMEOUT = 180
+
+
 def check_container_dns() -> Check:
     """Can a container on Docker's default network resolve names? The local build's builder container
     runs there, and pulls its base images by name. Compose stacks don't need this: on their own networks,
     Docker's internal DNS proxy resolves through the host. Leaves no trace: the probe image is removed
-    again if it wasn't here before."""
+    again if it wasn't here before.
+
+    The probe image is pulled first, on its own and with its own timeout: a slow first pull must not
+    look like a DNS failure. And the pull is the host's daemon resolving names, not a container, so a
+    failed pull is reported as what it is."""
     had_image = _run(["docker", "image", "inspect", DNS_PROBE_IMAGE]).returncode == 0
     name = f"gh-dataverse-pr-dns-{os.getpid()}"
+    if not had_image:
+        try:
+            pulled = subprocess.run(["docker", "pull", "-q", DNS_PROBE_IMAGE], stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=DNS_PULL_TIMEOUT).returncode == 0
+        except subprocess.TimeoutExpired:
+            pulled = False
+        if not pulled:
+            _run(["docker", "rmi", DNS_PROBE_IMAGE])
+            return Check("Container DNS", WARN, f"couldn't pull {DNS_PROBE_IMAGE} to check it",
+                         "Docker couldn't reach its registry. Check your network and `docker pull` yourself.")
     try:
         try:
             proc = subprocess.run(
@@ -171,8 +188,8 @@ def check_container_dns() -> Check:
                  "nslookup", DNS_PROBE_NAME],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=DNS_PROBE_TIMEOUT)
             # The server's own "Address:" comes first; an answer is an address after a "Name:" line
-            _, name, answer = proc.stdout.partition(b"Name:")
-            resolved = proc.returncode == 0 and bool(name) and b"Address" in answer
+            _, found, answer = proc.stdout.partition(b"Name:")
+            resolved = proc.returncode == 0 and bool(found) and b"Address" in answer
         except subprocess.TimeoutExpired:
             resolved = False
     finally:
