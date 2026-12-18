@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import signal
 import sys
 
-from . import doctor, github, stack, windows
+from . import __version__, contract, doctor, github, stack, util, windows
 from .util import DvprError, Key, detail, fail, ok, require_programs, say, step
 
 
@@ -31,6 +32,10 @@ def target(text: str) -> Key:
     raise argparse.ArgumentTypeError(f"not a pull request number, URL or branch name: {text}")
 
 
+JSON_HELP = ("print one JSON object on stdout for programs (docs/contract.md); "
+             "never asks questions; the usual messages go to stderr")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gh dataverse-pr",
@@ -47,11 +52,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auto-approve", action="store_true",
                    help="answer yes to up's questions (building locally when CI has no images); "
                         "warnings are still shown")
+    p.add_argument("--replace", action="store_true",
+                   help="remove a stack this target left behind by a run that didn't finish, then start")
+    p.add_argument("--json", action="store_true", help=JSON_HELP)
     p = sub.add_parser("down", help="stop a PR's or branch's stack and remove everything it left behind")
     p.add_argument("pr", type=target, metavar="target",
                    help="pull request number or URL, or a branch name such as develop")
-    sub.add_parser("status", help="list the stacks on this machine")
+    p.add_argument("--json", action="store_true", help=JSON_HELP)
+    p = sub.add_parser("status", help="list the stacks on this machine")
+    p.add_argument("--json", action="store_true", help=JSON_HELP)
     sub.add_parser("doctor", help="check this machine has everything up needs (up runs this itself)")
+    sub.add_parser("contract", help="print the version of the --json contract (docs/contract.md)")
     return parser
 
 
@@ -81,29 +92,53 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _interrupt)
     if hasattr(signal, "SIGHUP"):
         signal.signal(signal.SIGHUP, _interrupt)
+    out = contract.JsonOut()
+    if getattr(args, "json", False):
+        out.activate()
+        util.NON_INTERACTIVE = True
+    the_target = getattr(args, "pr", None)
     try:
+        if args.command == "contract":
+            print(json.dumps({"contract": contract.CONTRACT, "version": __version__,
+                              "reasons": sorted(contract.REASONS)}))
+            return 0
         if args.command == "status":
-            stack.status()
+            if out.active:
+                out.emit({"ok": True, "stacks": stack.status_data()})
+            else:
+                stack.status()
             return 0
         if args.command == "doctor":
             return 0 if run_doctor(args.repo) else 1
         if args.command == "up":
+            # Programs can't answer questions: the Windows warning is shown, and a yes is only assumed
+            # with --auto-approve, as for a person.
             if not windows.confirm(auto_approve=args.auto_approve):
                 say("Not starting.")
+                out.emit(contract.failure(the_target, "error", "Not starting: declined the Windows warning."))
                 return 1
             try:
-                if not stack.up(args.repo, args.pr, auto_approve=args.auto_approve):
-                    return 1
+                already = stack.is_up(stack.State.load(args.pr))
+                state = stack.up(args.repo, args.pr, auto_approve=args.auto_approve, replace=args.replace)
+            except stack.Declined as e:
+                say(e.message)
+                out.emit(contract.failure(the_target, e.code, e.message, e.hint))
+                return 1
             except KeyboardInterrupt:
                 say(f"\nInterrupted. Remove what was started with: gh dataverse-pr down {args.pr}")
-                return 130
+                out.emit(contract.failure(the_target, "interrupted", "Interrupted before the stack was ready.",
+                                          f"Remove what was started with: gh dataverse-pr down {args.pr}"))
+                return contract.EXIT_INTERRUPTED
+            out.emit({"ok": True, "already_up": already, **stack.describe(state)})
         elif args.command == "down":
             require_programs("docker")
             stack.down(args.repo, args.pr)
+            out.emit({"ok": True, "target": the_target})
     except DvprError as e:
         fail(e.message)
         if e.hint:
             detail(e.hint)
+        out.emit(contract.failure(the_target, e.code or "error", e.message, e.hint))
         return 1
     return 0
 

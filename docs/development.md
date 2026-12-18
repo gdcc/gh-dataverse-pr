@@ -39,28 +39,23 @@ python3 -m dataverse_pr.ci_settings path/to/action.yml
 
 ## Releasing
 
-`gh` installs this extension by cloning the repository, so a release is a tag. Users on the default install follow `main`; `gh extension install gdcc/gh-dataverse-pr --pin v1.2.3` pins a release.
+`gh` installs this extension by cloning the repository, so a release is a tag. Users on the default install follow `main`; `gh extension install gdcc/gh-dataverse-pr --pin v1.2.3` pins a release. Programs that drive the tool read the version from `gh dataverse-pr contract`.
 
-1. Check `main` is green: `gh run list --branch main --limit 3`.
-1. Pick the version with [Semantic Versioning](https://semver.org): `fix` commits bump the patch, `feat` commits the minor, breaking changes the major.
-1. Tag and push:
+Releases are made by [release-please](https://github.com/googleapis/release-please) (`.github/workflows/release-please.yml`), from the [Conventional Commits](#commits) on `main`:
 
-   ```
-   git switch main && git pull
-   git tag -a v1.2.3 -m v1.2.3
-   git push origin v1.2.3
-   ```
-
-1. Publish the release with notes generated from the commits since the last tag:
-
-   ```
-   gh release create v1.2.3 --verify-tag --generate-notes
-   ```
-
+1. Every merge to `main` opens or updates a pull request named `chore(main): release X.Y.Z`. It bumps `version.txt` and `.release-please-manifest.json` and adds the release's notes to `CHANGELOG.md`. Following [Semantic Versioning](https://semver.org): `fix` commits bump the patch, `feat` commits the minor, a breaking change (`feat!:` or a `BREAKING CHANGE:` footer) the major.
+1. When you want to release, merge that PR. release-please tags `vX.Y.Z` and publishes the GitHub release with the notes.
 1. Check it installs:
 
    ```
    gh extension remove dataverse-pr
-   gh extension install gdcc/gh-dataverse-pr --pin v1.2.3
+   gh extension install gdcc/gh-dataverse-pr --pin vX.Y.Z
+   gh dataverse-pr contract
    gh dataverse-pr doctor
    ```
+
+To release a version other than the one it worked out, add a `Release-As: X.Y.Z` footer to a commit on `main`.
+
+A change to the `--json` output that isn't only an addition is a breaking change for programs: bump `CONTRACT` in `dataverse_pr/contract.py`, update [docs/contract.md](contract.md), and mark the commit breaking.
+
+**One-time setup:** release-please opens its PR with the workflow's `GITHUB_TOKEN`. That needs *Settings → Actions → General → Allow GitHub Actions to create and approve pull requests* on this repository (and on the gdcc organization, if it restricts that). PRs opened with `GITHUB_TOKEN` don't start other workflows, so the tests don't run on the release PR; it only changes the version and the changelog, and every commit in it was tested on `main`.

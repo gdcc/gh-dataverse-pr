@@ -28,10 +28,11 @@ def label(key: Key) -> str:
 class DvprError(Exception):
     """A failure to report to the person: a message, and optionally what to do about it."""
 
-    def __init__(self, message: str, hint: str = "") -> None:
+    def __init__(self, message: str, hint: str = "", code: str = "") -> None:
         super().__init__(message)
         self.message = message
         self.hint = hint
+        self.code = code  # one of contract.REASONS, for --json; blank means "error"
 
 
 def _use_color() -> bool:
@@ -73,12 +74,19 @@ def detail(message: str) -> None:
     say(f"  {paint(message, DIM)}")
 
 
+# Set by --json: a program is driving, so nothing waits for an answer; only --auto-approve says yes
+NON_INTERACTIVE = False
+
+
 def ask(question: str, *, auto_approve: bool = False) -> bool:
     """A yes/no question at the terminal; no is the default. Without a terminal, no.
     With auto_approve (`--auto-approve`), yes without asking, as Terraform's flag does."""
     if auto_approve:
         say(f"{paint(question, BOLD)} [y/N] yes (--auto-approve)")
         return True
+    if NON_INTERACTIVE:
+        say(f"{question} [y/N] no (--json never asks; pass --auto-approve for yes)")
+        return False
     if not sys.stdin.isatty():
         say(f"{question} [y/N] no (no terminal to answer on)")
         return False

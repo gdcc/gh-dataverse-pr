@@ -64,7 +64,7 @@ def get_pr(repo: str, number: int) -> PullRequest:
     try:
         data = api(f"repos/{repo}/pulls/{number}")
     except NotFound:
-        raise DvprError(f"{repo} has no pull request #{number}.") from None
+        raise DvprError(f"{repo} has no pull request #{number}.", code="not_found") from None
     return PullRequest(
         repo=repo,
         number=number,
@@ -89,7 +89,7 @@ def get_branch(repo: str, name: str) -> Branch:
     try:
         data = api(f"repos/{repo}/branches/{name}")
     except NotFound:
-        raise DvprError(f"{repo} has no branch {name}.") from None
+        raise DvprError(f"{repo} has no branch {name}.", code="not_found") from None
     commit = data["commit"]
     return Branch(
         repo=repo,
@@ -162,7 +162,18 @@ def find_build(pr: Source) -> Build:
 
 
 def download(repo: str, build: Build, dest: Path) -> None:
-    run(["gh", "run", "download", str(build.run_id), "-R", repo, "-n", ARTIFACT, "-D", str(dest)])
+    try:
+        run(["gh", "run", "download", str(build.run_id), "-R", repo, "-n", ARTIFACT, "-D", str(dest)])
+    except DvprError as e:
+        if "HTTP 403" not in e.message:
+            raise
+        raise DvprError(
+            "GitHub refused to download CI's images with this token (HTTP 403).",
+            hint="Downloading Actions artifacts needs a token with Actions read access, even on a public "
+                 "repository: your `gh auth` login, or GH_TOKEN set to a fine-grained token with public "
+                 "repositories read-only. Some organizations also limit fine-grained tokens' lifetime. "
+                 "GitHub's message: " + e.message.splitlines()[-1].strip(),
+            code="artifact_forbidden") from None
 
 
 def commit_exists(repo: str, sha: str) -> bool:

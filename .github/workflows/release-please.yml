@@ -1,0 +1,23 @@
+name: Release
+
+# Every merge to main updates a release PR: the next version, worked out from the Conventional
+# Commits since the last release (fix: patch, feat: minor, a breaking change: major), and the
+# changelog. Merging that PR tags the release and publishes it on GitHub. See docs/development.md.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    name: Update the release PR, or release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v5.0.3
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
