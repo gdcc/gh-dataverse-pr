@@ -7,7 +7,7 @@ import re
 import signal
 import sys
 
-from . import contract, doctor, github, stack, util, windows
+from . import __version__, contract, doctor, github, stack, util, windows
 from .util import DvprError, Key, detail, fail, ok, require_programs, say, step
 
 
@@ -99,7 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     the_target = getattr(args, "pr", None)
     try:
         if args.command == "contract":
-            print(json.dumps({"contract": contract.CONTRACT, "reasons": sorted(contract.REASONS)}))
+            print(json.dumps({"contract": contract.CONTRACT, "version": __version__,
+                              "reasons": sorted(contract.REASONS)}))
             return 0
         if args.command == "status":
             if out.active:

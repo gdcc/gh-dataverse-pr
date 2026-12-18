@@ -8,10 +8,12 @@ can change in any release. Parse the JSON, never the messages.
 
 ```
 gh dataverse-pr contract
-{"contract": 1, "reasons": [...]}
+{"contract": 1, "version": "0.2.0", "reasons": [...]}
 ```
 
-Check `contract` before anything else and refuse a number you don't know. Within a number, fields
+Check `contract` before anything else and refuse a number you don't know. `version` is the release
+(Semantic Versioning, see the [changelog](../CHANGELOG.md)): use it to require a release with a fix
+or a field you need. `--json` arrived in 0.2.0. Within a number, fields
 may be **added**, so ignore the ones you don't know. Removing or renaming a field, a reason or an
 exit code, or changing what one means, takes a new number.
 

@@ -158,6 +158,7 @@ class StdoutIsOnlyJsonTest(unittest.TestCase):
         data = json.loads(proc.stdout)
         self.assertEqual(data["contract"], contract.CONTRACT)
         self.assertEqual(sorted(data["reasons"]), sorted(contract.REASONS))
+        self.assertEqual(data["version"], (ROOT / "version.txt").read_text().strip())
 
 
 if __name__ == "__main__":
