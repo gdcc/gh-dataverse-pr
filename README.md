@@ -38,6 +38,8 @@ That's it. `down` removes the containers, volumes, images and files `up` created
 | `gh dataverse-pr status` | Show what's running. |
 | `gh dataverse-pr doctor` | Check this machine is ready. `up` runs it for you. |
 
+Scripts and other tools: add `--json` to `up`, `down` or `status` for one JSON object on stdout, with a reason code when something fails. See [the contract](docs/contract.md).
+
 ## Good to know
 
 - **One stack at a time.** The stack uses fixed ports (8080, 5432, 8983, ...). Run `down` before starting another.
@@ -56,6 +58,7 @@ gh extension upgrade dataverse-pr
 - [Usage guide](docs/usage.md): every command, local builds, what `down` removes
 - [Troubleshooting](docs/troubleshooting.md): failed checks, ports, DNS, Apple Silicon
 - [How it works](docs/how-it-works.md): where the images come from, CI settings, port claims
+- [The `--json` contract](docs/contract.md): driving gh dataverse-pr from programs
 - [Development and releases](docs/development.md)
 
 ## License

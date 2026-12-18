@@ -20,7 +20,7 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import build, ci_settings, compose, doctor, github, images, lock
+from . import build, ci_settings, compose, contract, doctor, github, images, lock
 from .doctor import port_in_use
 from .util import GREEN, ORANGE, RED, DvprError, Key, ask, detail, label, ok, paint, run, say, slug, step, warn
 
@@ -110,9 +110,10 @@ def all_states() -> list[State]:
 
 def check_docker() -> None:
     if run(["docker", "info"], check=False).returncode != 0:
-        raise DvprError("Can't reach Docker.", hint="Is the Docker daemon running, and can you use it without sudo?")
+        raise DvprError("Can't reach Docker.", hint="Is the Docker daemon running, and can you use it without sudo?",
+                        code="docker_unavailable")
     if run(["docker", "compose", "version"], check=False).returncode != 0:
-        raise DvprError("Docker Compose isn't installed (docker compose version failed).")
+        raise DvprError("Docker Compose isn't installed (docker compose version failed).", code="docker_unavailable")
 
 
 def api_version(url: str) -> str | None:
@@ -134,11 +135,11 @@ def _check_no_other_stack(number: Key) -> None:
     """One PR at a time for now. Call under the lock when claiming."""
     if State.load(number):
         raise DvprError(f"{label(number)} has a stack left over from an earlier run that didn't finish.",
-                        hint=f"Remove it with: gh dataverse-pr down {number}")
+                        hint=f"Remove it with: gh dataverse-pr down {number}", code="leftover_stack")
     others = [s for s in all_states() if s.pr != number]
     if others:
         raise DvprError(f"{label(others[0].pr)} is already up. For now, one stack runs at a time.",
-                        hint=f"Take it down first with: gh dataverse-pr down {others[0].pr}")
+                        hint=f"Take it down first with: gh dataverse-pr down {others[0].pr}", code="other_stack_up")
 
 
 def claimed_ports(except_pr: Key) -> dict[int, Key]:
@@ -156,16 +157,29 @@ def _claim_ports(state: State, ports: list[tuple[str, int, str, int]]) -> None:
     taken += [f"{port} for {svc} (held by {doctor.holder(port)})"
               for svc, port, ip, _ in ports if port not in others and port_in_use(port, ip)]
     if taken:
-        raise DvprError("Ports in use: " + ", ".join(taken))
+        raise DvprError("Ports in use: " + ", ".join(taken), code="ports_busy")
     state.ports = sorted({port for _, port, _, _ in ports})
     state.save()
 
-def up(repo: str, number: Key, *, auto_approve: bool = False) -> bool:
-    """Start the PR's or branch's stack. False if nothing was started because the person declined a local build."""
+class Declined(DvprError):
+    """CI has no images and the person (or a program, by not passing --auto-approve) declined a local build."""
+
+
+def is_up(state: State | None) -> bool:
+    return bool(state and state.ready and state.url and api_version(state.url))
+
+
+def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = False) -> State:
+    """Start the PR's or branch's stack and return its state. Raises Declined if nothing was started
+    because a local build was needed and declined. With replace, a stack this target left behind by a
+    run that didn't finish is removed first; a healthy one is reused either way."""
     existing = State.load(number)
-    if existing and existing.ready and existing.url and api_version(existing.url):
+    if is_up(existing):
         ok(f"{label(number)} is already up at {existing.url}")
-        return True
+        return existing
+    if existing and replace:
+        warn(f"{label(number)} has a stack left over from an earlier run: removing it first (--replace).")
+        down(repo, number)
     _check_no_other_stack(number)  # again under the lock, before claiming ports
 
     if isinstance(number, int):
@@ -178,15 +192,15 @@ def up(repo: str, number: Key, *, auto_approve: bool = False) -> bool:
         step(f"{number} at {pr.head_sha[:8]}: {pr.title}")
 
     if not doctor.report(doctor.run_checks(repo, pr.head_sha, f"{label(number)}'s head", state_root())):
-        raise DvprError("This machine isn't ready: fix the lines above, then run up again.")
+        raise DvprError("This machine isn't ready: fix the lines above, then run up again.", code="machine_not_ready")
 
     try:
         ci_build = github.find_build(pr)
     except github.NoArtifact as e:
         ci_build = None
         if not _offer_local_build(repo, pr, e, auto_approve):
-            say("Nothing was started.")
-            return False
+            raise Declined("Nothing was started.", hint=f"{e.message} Pass --auto-approve to build locally.",
+                           code=contract.NO_ARTIFACT_REASONS.get(e.reason, "no_artifact"))
     else:
         ok("Found CI-built images, reusing them")
         detail(ci_build.run_url)
@@ -206,7 +220,7 @@ def up(repo: str, number: Key, *, auto_approve: bool = False) -> bool:
     else:
         ref, image_map = _images_from_build(state, src)
     _run_stack(state, ref, image_map, src)
-    return True
+    return state
 
 
 def _offer_local_build(repo: str, pr: github.Source, reason: github.NoArtifact, auto_approve: bool) -> bool:
@@ -216,7 +230,7 @@ def _offer_local_build(repo: str, pr: github.Source, reason: github.NoArtifact, 
         detail(reason.hint)
     checks = doctor.check_build_tools(build.java_required(repo, pr.head_sha))
     if not doctor.report(checks, ready="Ready to build locally"):
-        raise DvprError("Can't build locally: fix the lines above.")
+        raise DvprError("Can't build locally: fix the lines above.", hint=reason.message, code="cannot_build")
     if reason.reason == github.REASON_APPROVAL:
         warn("Nobody has approved this PR's CI yet: building runs its code on this machine.")
     say("")
@@ -258,6 +272,9 @@ def _images_from_build(state: State, src: Path) -> tuple[str, dict[str, str]]:
     _remember_tags(state, before.tags)
     try:
         commit, build_label, built, war = build.build(state.repo, state.pr, state.workdir, before)
+    except DvprError as e:
+        e.code = e.code or "build_failed"
+        raise
     finally:
         # Even after a failed build, `down` must find what it left in Docker
         found = build.leftovers(before)
@@ -381,7 +398,8 @@ def _wait_ready(state: State) -> None:
     logs = run(compose.compose_cmd(state.project, state.compose_json, "logs", "--tail", "40", state.app_service),
                check=False).stdout.decode(errors="replace")
     raise DvprError(f"Dataverse didn't answer within {READY_TIMEOUT // 60} minutes. Its last log lines:\n{logs}",
-                    hint=f"The stack is still there to look at. Remove it with: gh dataverse-pr down {state.pr}")
+                    hint=f"The stack is still there to look at. Remove it with: gh dataverse-pr down {state.pr}",
+                    code="timeout")
 
 
 def _bootstrap(state: State, config: dict) -> None:
@@ -399,7 +417,7 @@ def _bootstrap(state: State, config: dict) -> None:
         detail("bootstrap gave up before Dataverse was ready; running it again")
         if run(["docker", "start", "-a", cid], capture=False, check=False).returncode != 0:
             raise DvprError("Bootstrapping Dataverse failed twice.",
-                            hint=f"See its output with: docker logs {cid}")
+                            hint=f"See its output with: docker logs {cid}", code="bootstrap_failed")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -469,6 +487,41 @@ def _restore_tags(state: State) -> None:
 # ---------------------------------------------------------------------------------------------
 # status
 # ---------------------------------------------------------------------------------------------
+
+def describe(state: State) -> dict:
+    """A stack as the contract shows it (docs/contract.md)."""
+    version = api_version(state.url) if state.url else None
+    containers = {}
+    if state.compose_json.exists():
+        for line in run(compose.compose_cmd(state.project, state.compose_json, "ps", "-a", "--format", "json"),
+                        check=False).stdout.decode(errors="replace").splitlines():
+            try:
+                rows = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            for row in rows if isinstance(rows, list) else [rows]:
+                if row.get("Service") and row.get("Name"):
+                    containers[row["Service"]] = row["Name"]
+    return {
+        "target": state.pr,
+        "kind": "pr" if isinstance(state.pr, int) else "branch",
+        "repo": state.repo,
+        "title": state.title,
+        "health": "up" if version else ("not_answering" if state.ready else "not_finished"),
+        "url": state.url or None,
+        "version": version,
+        "commit": state.commit or None,
+        "images": {"source": state.source, "run_url": state.run_url or None, "build": state.build_label or None},
+        "admin": {"user": "dataverseAdmin", "password": "admin1"},
+        "app_service": state.app_service or None,
+        "containers": containers,
+        "project": state.project or project_name(state.pr),
+    }
+
+
+def status_data() -> list[dict]:
+    return [describe(s) for s in all_states()]
+
 
 def status() -> None:
     states = all_states()
