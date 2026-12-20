@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/gdcc/gh-dataverse-pr/compare/v0.4.0...v0.4.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* an interrupted up no longer blocks every other up ([#16](https://github.com/gdcc/gh-dataverse-pr/issues/16)) ([97f329f](https://github.com/gdcc/gh-dataverse-pr/commit/97f329fd450c5d8295f9c11b785e1412f33387b7))
+
 ## [0.4.0](https://github.com/gdcc/gh-dataverse-pr/compare/v0.3.2...v0.4.0) (2026-12-20)
 
 
