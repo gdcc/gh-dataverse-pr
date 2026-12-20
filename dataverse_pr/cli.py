@@ -43,8 +43,11 @@ how it behaves:
   several stacks    run at once, such as develop beside a PR. The first gets the compose
                     file's ports (Dataverse on 8080); each other one gets every port 10000
                     higher (18080...). up and status print each stack's URL: use that, not 8080.
-  down              stops a stack and keeps its data, images and URL; up starts it again in
-                    about a minute, without downloading or building.
+                    Dataverse's own test suites expect the usual ports (8080, Keycloak on 8090,
+                    LocalStack on 4566): run them only against a stack that has them.
+  down              stops a stack and keeps its data, images and URL, and frees its ports for
+                    the next stack; up starts it again in about a minute, without downloading
+                    or building, once its ports are free.
   delete            removes the stack, its data and its images. Locally built images take
                     30 to 45 minutes to build again; CI's can be downloaded for 7 days. It lists
                     what goes and asks first; --yes doesn't ask (and --json needs it).

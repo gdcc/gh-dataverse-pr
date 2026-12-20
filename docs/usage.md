@@ -48,7 +48,7 @@ If the PR is already up, `up` just prints its URL.
 
 ### Several at once
 
-Start another target while one is up, for example `develop` to reproduce a bug next to the PR that fixes it. Its ports move 10000 up, so it's at <http://localhost:18080>; a third goes to 28080. A stack keeps its ports until `down`. `--json` gives each stack's `url`.
+Start another target while one is up, for example `develop` to reproduce a bug next to the PR that fixes it. Its ports move 10000 up, so it's at <http://localhost:18080>; a third goes to 28080. A stack holds its ports until `down` or `delete`. `--json` gives each stack's `url`.
 
 The Dataverse UI and API work the same on every stack. Services that send the browser to a `localhost` URL (Keycloak login, the previewers) follow their stack's ports. The `s3` store's presigned URLs don't: they name `s3.localhost:4566` for containers and browsers alike, so direct downloads from that store only work on the stack at the compose file's own ports.
 
@@ -80,7 +80,7 @@ Shows each PR's or branch's stack, whether it's healthy, and whether its images 
 gh dataverse-pr down 12345
 ```
 
-Stops the containers and keeps everything else: the database, the Solr index, uploaded files, the images and the ports. `gh dataverse-pr up 12345` starts it again at the same URL in about a minute, with no download or build. A stopped stack still holds its disk space and its ports.
+Stops the containers and keeps everything else: the database, the Solr index, uploaded files, the images and the ports. `gh dataverse-pr up 12345` starts it again at the same URL in about a minute, with no download or build. A stopped stack still holds its disk space, but not its ports: the next `up` of another target gets the usual ones. Starting the stopped one again needs its ports free, so stop the other first.
 
 ## Remove: `delete`
 

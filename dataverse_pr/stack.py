@@ -220,8 +220,9 @@ def is_building(state: State) -> bool:
 
 
 def claimed_ports(except_pr: Key) -> dict[int, Key]:
-    """host port -> PR, for every other PR's claim."""
-    return {port: s.pr for s in all_states() if s.pr != except_pr for port in s.ports}
+    """host port -> PR, for every other PR's claim. A stack stopped with `down` claims none: the next
+    `up` takes the usual ports, and the stopped one starts again only once they're free."""
+    return {port: s.pr for s in all_states() if s.pr != except_pr and not s.stopped for port in s.ports}
 
 
 def _claim_ports(state: State, ports: list[tuple[str, int, str, int]]) -> None:
@@ -401,12 +402,14 @@ def _restart(state: State) -> State:
         taken += [f"{port} (held by {doctor.holder(port)})" for port in state.ports
                   if port not in others and port_in_use(port)]
         if taken:
-            raise DvprError("Its ports are in use: " + ", ".join(taken),
-                            hint="Free them, or delete this stack and start it afresh.", code="ports_busy")
+            holders = sorted({label(others[port]) for port in state.ports if port in others})
+            hint = (f"Stop {' and '.join(holders)} with down first, then run up again." if holders
+                    else "Free them, or delete this stack and start it afresh.")
+            raise DvprError("Its ports are in use: " + ", ".join(taken), hint=hint, code="ports_busy")
+        state.stopped = False  # claims its ports again, before the lock is let go
+        state.save()
     run(compose.compose_cmd(state.project, state.compose_json, "start"), capture=False)
     _wait_ready(state)
-    state.stopped = False
-    state.save()
     say(paint(f"{label(state.pr)} is up: {state.url}", GREEN))
     return state
 
@@ -695,7 +698,8 @@ def down(repo: str, number: Key) -> State:
     run(compose.compose_cmd(state.project, state.compose_json, "stop", "-t", "60"), capture=False)
     state.stopped = True
     state.save()
-    ok(f"{label(number)} is stopped. Its data and images are kept: up starts it again at {state.url}")
+    ok(f"{label(number)} is stopped. Its data and images are kept, and its ports are free for another stack: "
+       f"up starts it again at {state.url} once they're free")
     return state
 
 

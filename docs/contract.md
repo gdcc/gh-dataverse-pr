@@ -134,8 +134,9 @@ images and `url`, no download or build.
 
 ## `down <target> --json`
 
-Stops the target's containers and keeps everything else: data, images, files and ports. `up` starts
-it again at the same `url`. Returns the stack as `up`'s success does, with `"health": "stopped"`.
+Stops the target's containers and keeps their data, images and files. Its ports are released, so
+another target's `up` gets the usual ones; `up` starts it again at the same `url` once those ports are
+free, or fails with `ports_busy`. Returns the stack as `up`'s success does, with `"health": "stopped"`.
 
 ## `delete <target> --json --yes`
 

@@ -28,7 +28,7 @@ gh auth login
 
 The stack uses the compose file's ports: 8080 (Dataverse), 5432 (PostgreSQL), 8983 (Solr) and a few more. If any is taken, by another stack or by a program such as your own Dataverse dev stack, `up` moves all of them 10000 up (18080...), then 20000, as long as they stay under 65536. It only fails, with `ports_busy`, when no such set is free. The message names each port and what's using it. To get the usual ports back:
 
-- another stack: `gh dataverse-pr status`, then `delete` it (a stack stopped with `down` keeps its ports)
+- another stack: `gh dataverse-pr status`, then stop it with `down` (a stopped stack holds no ports)
 - your own Dataverse dev stack: stop it with `docker compose down`
 
 ## Not enough memory or disk

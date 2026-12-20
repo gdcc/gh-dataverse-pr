@@ -128,6 +128,26 @@ class StateTest(unittest.TestCase):
         self.assertFalse(again.stopped)
         self.assertEqual(again.url, "http://localhost:18080")
 
+    def test_a_stopped_stack_frees_its_ports_for_the_next_one(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+            stack.State(repo="r", pr="develop", ports=[8080], ready=True, stopped=True).save()
+            self.assertEqual(stack.claimed_ports(1), {})
+
+    def test_a_stopped_stack_waits_for_its_ports(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
+                mock.patch.object(stack, "step"), mock.patch.object(stack, "port_in_use", return_value=False), \
+                mock.patch.object(stack, "run") as run:
+            state = stack.State(repo="r", pr="develop", ports=[8080], ready=True, stopped=True,
+                                url="http://localhost:8080", project="dvpr-develop")
+            state.save()
+            stack.State(repo="r", pr=1, ports=[8080], ready=True, url="http://localhost:8080").save()
+            with self.assertRaises(DvprError) as cm:
+                stack._restart(state)
+            self.assertEqual(cm.exception.code, "ports_busy")
+            self.assertIn("Stop PR #1 with down first", cm.exception.hint)
+            self.assertTrue(stack.State.load("develop").stopped)
+        run.assert_not_called()
+
     def test_delete_removes_a_branch_stack(self):
         empty = mock.Mock(stdout=b"", returncode=0)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
