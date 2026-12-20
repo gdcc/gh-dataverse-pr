@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.1](https://github.com/gdcc/gh-dataverse-pr/compare/v0.3.0...v0.3.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* tell a moved stack its own address ([a3023f4](https://github.com/gdcc/gh-dataverse-pr/commit/a3023f47cfa7713c0fd3ff73b3dd940033466c85))
+* tell a moved stack its own address ([d9aab8b](https://github.com/gdcc/gh-dataverse-pr/commit/d9aab8b19eb6f279f6b34857c1dcb109f4c8b517))
+
 ## [0.3.0](https://github.com/gdcc/gh-dataverse-pr/compare/v0.2.0...v0.3.0) (2026-12-20)
 
 
