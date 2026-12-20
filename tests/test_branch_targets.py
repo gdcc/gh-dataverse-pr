@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import tempfile
 import unittest
@@ -6,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from dataverse_pr.util import DvprError
-from dataverse_pr import cli, github, images, stack, util
+from dataverse_pr import cli, compose, github, images, stack, util
 
 BRANCH = github.Branch(repo="IQSS/dataverse", name="develop", title="Merge pull request #1",
                        head_sha="abcdef1234567890", url="https://github.com/IQSS/dataverse/tree/develop")
@@ -111,22 +112,71 @@ class StateTest(unittest.TestCase):
             self.assertEqual(cm.exception.code, "not_finished")
         run.assert_not_called()
 
-    def test_up_starts_a_stopped_stack_again_as_it_was(self):
+    @staticmethod
+    def stopped_state(offset, base=True):
+        """A stopped develop stack whose Dataverse publishes 8080 (+ offset), with one CI setting."""
+        def config(off):
+            return {"services": {"dev_dataverse": {"image": "x", "ports": [{"target": 8080, "published": str(8080 + off)}],
+                                                   "environment": {"SOME_URL": f"http://localhost:{8080 + off}/x"}}}}
+        state = stack.State(repo="r", pr="develop", ports=[8080 + offset], port_offset=offset, ready=True,
+                            stopped=True, url=f"http://localhost:{8080 + offset}", project="dvpr-develop",
+                            app_service="dev_dataverse", admin_settings={":Url": "http://localhost:8080/s"} if base else {})
+        state.save()
+        compose.write(config(offset), state.compose_json)
+        if base:
+            compose.write(config(0), state.compose_base_json)
+        return state
+
+    def restart(self, offset, base=True, others=()):
         empty = mock.Mock(stdout=b"", returncode=0)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
                 mock.patch.object(stack, "api_version", return_value=None), \
-                mock.patch.object(stack, "_wait_ready"), mock.patch.object(stack, "say"), \
-                mock.patch.object(stack, "step"), mock.patch.object(stack, "port_in_use", return_value=False), \
+                mock.patch.object(stack, "_wait_ready"), mock.patch.object(stack, "say"), mock.patch.object(stack, "ok"), \
+                mock.patch.object(stack, "step"), mock.patch.object(stack, "warn"), \
+                mock.patch.object(stack, "port_in_use", return_value=False), \
                 mock.patch.object(stack, "run", return_value=empty) as run, \
                 mock.patch.object(stack.github, "get_branch") as fetch:
-            state = self.ready_state(tmp)
-            state.stopped = True
-            state.save()
-            again = stack.up("r", "develop")
-        fetch.assert_not_called()  # no download, no build
-        self.assertIn("start", run.call_args.args[0])
+            for other in others:
+                other.save()
+            self.stopped_state(offset, base)
+            try:
+                again = stack.up("r", "develop")
+                written = json.loads(again.compose_json.read_text())
+            except DvprError as e:
+                again, written = e, None
+            fetch.assert_not_called()  # no download, no build
+            return again, written, [c.args[0] for c in run.call_args_list]
+
+    def test_up_starts_a_stopped_stack_again_as_it_was(self):
+        again, _, commands = self.restart(0)
+        self.assertIn("start", commands[0])
+        self.assertEqual(len(commands), 1)
         self.assertFalse(again.stopped)
-        self.assertEqual(again.url, "http://localhost:18080")
+        self.assertEqual((again.url, again.ports), ("http://localhost:8080", [8080]))
+
+    def test_a_stack_that_ran_beside_another_comes_back_on_the_standard_ports(self):
+        for base in (True, False):  # False: started by an older version, which kept only the moved file
+            again, written, commands = self.restart(10000, base)
+            self.assertEqual((again.url, again.ports, again.port_offset), ("http://localhost:8080", [8080], 0))
+            app = written["services"]["dev_dataverse"]
+            self.assertEqual(app["ports"][0]["published"], "8080")
+            self.assertEqual(app["environment"]["SOME_URL"], "http://localhost:8080/x")
+            self.assertNotIn("DATAVERSE_SITEURL", app["environment"])
+            self.assertIn("up", commands[0])
+            self.assertEqual(any("/api/admin/settings/:Url" in " ".join(c) for c in commands), base)
+
+    def test_a_stopped_stack_isnt_started_while_another_runs(self):
+        other = stack.State(repo="r", pr=1, ports=[8080], ready=True, url="http://localhost:8080")
+        refused, _, commands = self.restart(0, others=[other])
+        self.assertEqual(refused.code, "other_stack_up")
+        self.assertIn("gh dataverse-pr down 1", refused.hint)
+        self.assertEqual(commands, [])
+
+    def test_a_stopped_stack_frees_its_ports_for_the_next_one(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+            stack.State(repo="r", pr="develop", ports=[8080], ready=True, stopped=True).save()
+            self.assertEqual(stack.claimed_ports(1), {})
+            self.assertEqual(stack.running_others(1), [])
 
     def test_delete_removes_a_branch_stack(self):
         empty = mock.Mock(stdout=b"", returncode=0)

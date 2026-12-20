@@ -44,7 +44,7 @@ Scripts and other tools: add `--json` to `up`, `down`, `delete` or `status` for 
 
 ## Good to know
 
-- **Several stacks at once.** The first stack gets the compose file's ports (8080, 5432, 8983, ...). Another, such as `develop` beside a PR, gets each port 10000 higher (18080...); `up` and `status` print its URL. Each one needs about 6 GB of memory, and only one local build runs at a time.
+- **One stack at a time, on the standard ports.** `up` refuses while another stack runs: Dataverse's test suites and sign-on reach Keycloak on 8090 and LocalStack on 4566 whatever port Dataverse is on, so a second stack's logins and uploads would reach the first. Switch between develop and a PR with `down` and `up`, about a minute each, with data kept. In an emergency, `up --beside` runs a second stack with every port 10000 higher (18080...).
 - **No CI images?** CI keeps them for 7 days, and skips some PRs. `up` tells you why, and offers to build the images locally instead (30 to 45 minutes, needs a JDK and Maven). See [Building locally](docs/usage.md#building-locally).
 - **Windows isn't supported.** Dataverse's Docker setup misbehaves there; `up` warns and asks first.
 - **Running in a VM?** Use a bridged network adapter if you'll build locally. See [Container DNS](docs/troubleshooting.md#container-dns).

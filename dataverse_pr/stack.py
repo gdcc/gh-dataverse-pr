@@ -16,6 +16,7 @@ after a failed or interrupted `up` too.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -57,7 +58,7 @@ class State:
     url: str = ""
     app_service: str = ""
     # Host ports this PR's stack claims. Written under the lock before they're used, so no other
-    # `up` takes them; released when `down` deletes this state.
+    # `up` takes them; released by `down` (a stopped stack claims none) and `delete`.
     ports: list[int] = field(default_factory=list)
     # How far this stack's ports are moved from the compose file's, to run beside other stacks
     port_offset: int = 0
@@ -94,6 +95,11 @@ class State:
     base_settings_ok: bool = False
     # Stopped by `down`: containers, data and images are all there, and `up` starts them again
     stopped: bool = False
+    # Started with --beside: allowed to run next to another stack, on other ports
+    beside: bool = False
+    # CI's admin settings for the stack, at the compose file's own ports: moved with the stack's ports
+    # and applied again when a restart moves them
+    admin_settings: dict[str, str] = field(default_factory=dict)
 
     @property
     def workdir(self) -> Path:
@@ -102,6 +108,11 @@ class State:
     @property
     def compose_json(self) -> Path:
         return self.workdir / "compose.json"
+
+    @property
+    def compose_base_json(self) -> Path:
+        """The compose file as rewritten for this stack, at its own ports: compose.json is this, moved."""
+        return self.workdir / "compose.base.json"
 
     def save(self) -> None:
         self.workdir.mkdir(parents=True, exist_ok=True)
@@ -219,9 +230,33 @@ def is_building(state: State) -> bool:
     return True
 
 
+ONE_AT_A_TIME = ("Dataverse's test suites and its sign-on reach Keycloak at localhost:8090 and LocalStack at "
+                 "localhost:4566 whatever port Dataverse is on, so a second stack's logins, tokens and uploads "
+                 "would reach the first one's.")
+
+
+def running_others(number: Key) -> list[State]:
+    """The other stacks that are running or starting: everything but stopped ones."""
+    return [s for s in all_states() if s.pr != number and not s.stopped and s.ports]
+
+
+def _check_alone(number: Key, beside: bool) -> None:
+    """One stack at a time, unless --beside."""
+    others = running_others(number)
+    if others and not beside:
+        names = " and ".join(label(s.pr) for s in others)
+        raise DvprError(f"{names} {'is' if len(others) == 1 else 'are'} running, and only one stack runs at a "
+                        f"time: {ONE_AT_A_TIME}",
+                        hint="Stop it first, keeping its data: "
+                             + "; ".join(f"gh dataverse-pr down {s.pr}" for s in others)
+                             + ". In an emergency, --beside starts this one on other ports.",
+                        code="other_stack_up")
+
+
 def claimed_ports(except_pr: Key) -> dict[int, Key]:
-    """host port -> PR, for every other PR's claim."""
-    return {port: s.pr for s in all_states() if s.pr != except_pr for port in s.ports}
+    """host port -> PR, for every other PR's claim. A stack stopped with `down` claims none: the next
+    `up` takes the usual ports, and the stopped one starts again only once they're free."""
+    return {port: s.pr for s in all_states() if s.pr != except_pr and not s.stopped for port in s.ports}
 
 
 def _claim_ports(state: State, ports: list[tuple[str, int, str, int]]) -> None:
@@ -234,6 +269,17 @@ def _claim_ports(state: State, ports: list[tuple[str, int, str, int]]) -> None:
     others = claimed_ports(state.pr)
     mine = set(state.ports)
     in_use = lambda port, ip: port not in mine and port_in_use(port, ip)  # noqa: E731
+    if not state.beside:
+        _check_alone(state.pr, False)
+        busy = [f"{port} for {svc} (held by {doctor.holder(port)})" for svc, port, ip, _ in ports if in_use(port, ip)]
+        if busy:
+            raise DvprError("The standard ports are in use: " + ", ".join(busy),
+                            hint="Free them (gh dataverse-pr doctor says by what). In an emergency, --beside "
+                                 "starts this stack on other ports.", code="ports_busy")
+        state.port_offset = 0
+        state.ports = sorted({port for _, port, _, _ in ports})
+        state.save()
+        return
     offset = portmap.find_offset(ports, others, in_use, prefer=state.port_offset if state.ports else None)
     if offset is None:
         taken = [f"{port} (claimed by {label(others[port])})" for _, port, _, _ in ports if port in others]
@@ -287,7 +333,7 @@ def _ci_is_behind(pr: github.Source, ci_build: github.Build) -> str | None:
 
 
 def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = False,
-       base_settings: bool = False, build_locally: bool = False) -> State:
+       base_settings: bool = False, build_locally: bool = False, beside: bool = False) -> State:
     """Start the PR's or branch's stack and return its state. Raises Declined if nothing was started
     because a local build was needed and declined. With replace, a stack this target left behind by a
     run that didn't finish is removed first; a healthy one is reused either way."""
@@ -299,8 +345,9 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
     if is_up(existing):
         ok(f"{label(number)} is already up at {existing.url}")
         return existing
+    _check_alone(number, beside)  # before anything is downloaded or built; again when ports are claimed
     if existing and existing.ready and existing.compose_json.exists():
-        return _restart(existing)
+        return _restart(existing, beside)
     if existing and replace:
         warn(f"{label(number)} has a stack left over from an earlier run: removing it first (--replace).")
         delete(repo, number)
@@ -366,7 +413,7 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
         state = State(repo=repo, pr=number, title=pr.title, project=project_name(number),
                       source="ci" if ci_build else "local", run_url=ci_build.run_url if ci_build else "",
                       base_ref=pr.base_ref, base_settings_ok=base_settings_ok or base_settings,
-                      newer_commit=newer)
+                      newer_commit=newer, beside=beside)
         _check_isolated(state)
         _claim_ports(state, head_ports)
     if state.port_offset:
@@ -390,23 +437,42 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
     return state
 
 
-def _restart(state: State) -> State:
-    """Start a stack that `down` stopped, or whose containers stopped on their own (a reboot), as it was:
-    same data, images and ports. Its containers wait for each other as the compose file says."""
+def _base_config(state: State) -> dict:
+    """The stack's compose file at its own ports. A stack started by an older version kept only the
+    moved one: moving it back by the same step gives the same thing."""
+    if state.compose_base_json.exists():
+        return json.loads(state.compose_base_json.read_text())
+    return compose.shift_ports(json.loads(state.compose_json.read_text()), -state.port_offset)
+
+
+def _restart(state: State, beside: bool = False) -> State:
+    """Start a stack that `down` stopped, or whose containers stopped on their own (a reboot), with its
+    data and images. It takes the standard ports, as a new stack does; if it ran on other ports before,
+    its containers are recreated on these, and CI's settings applied again for them."""
     step(f"Starting {label(state.pr)} again")
+    base = _base_config(state)
+    before = state.port_offset
     with lock.held(state_root()):
+        state.beside = beside
         _check_isolated(state)
-        others = claimed_ports(state.pr)
-        taken = [f"{port} (claimed by {label(others[port])})" for port in state.ports if port in others]
-        taken += [f"{port} (held by {doctor.holder(port)})" for port in state.ports
-                  if port not in others and port_in_use(port)]
-        if taken:
-            raise DvprError("Its ports are in use: " + ", ".join(taken),
-                            hint="Free them, or delete this stack and start it afresh.", code="ports_busy")
-    run(compose.compose_cmd(state.project, state.compose_json, "start"), capture=False)
-    _wait_ready(state)
-    state.stopped = False
-    state.save()
+        _claim_ports(state, compose.published_ports(base))
+        state.stopped = False  # claims its ports, before the lock is let go
+        state.save()
+    if state.port_offset == before:
+        run(compose.compose_cmd(state.project, state.compose_json, "start"), capture=False)
+        _wait_ready(state)
+    else:
+        config, settings = _place(state, base)
+        compose.write(config, state.compose_json)
+        state.save()
+        step(f"Moving it to {state.url}: recreating its containers there, keeping its data")
+        run(compose.compose_cmd(state.project, state.compose_json, "up", "-d"), capture=False)
+        _wait_ready(state)
+        if settings:
+            _apply_settings(state, settings)
+        elif not state.compose_base_json.exists():
+            warn("Started by an older version: CI's settings in its database still name the old ports. "
+                 f"For a clean stack: gh dataverse-pr delete {state.pr}, then up {state.pr}.")
     say(paint(f"{label(state.pr)} is up: {state.url}", GREEN))
     return state
 
@@ -582,19 +648,9 @@ def _run_stack(state: State, ref: str, image_map: dict[str, str], src: Path) -> 
     if state.shared:
         warn("This stack shares part of this machine with any other stack, so no other can start beside it: "
              + "; ".join(state.shared))
-    usual = compose.published_host_ports(config)
-    config = compose.shift_ports(config, state.port_offset)
-    if state.port_offset:
-        settings.admin_settings = {k: compose.move_urls(v, usual, state.port_offset)
-                                   for k, v in settings.admin_settings.items()}
-        state.stray_urls = isolation.stray_urls(config, src, usual, settings.admin_settings)
-        for stray in state.stray_urls:
-            warn(f"Still at the usual port, so a browser would reach another stack: {stray}")
-    app_port = next(p[1] for p in compose.published_ports(config)
-                    if p[0] == state.app_service and p[3] == APP_PORT)
-    state.url = f"http://localhost:{app_port}"
-    if state.port_offset:
-        _give_site_url(config["services"][state.app_service], state.url, settings.admin_settings)
+    state.admin_settings = dict(settings.admin_settings)
+    compose.write(config, state.compose_base_json)
+    config, admin_settings = _place(state, config)
     state.save()
     compose.write(config, state.compose_json)
     public = sorted({svc["image"] for svc in config["services"].values()
@@ -609,11 +665,7 @@ def _run_stack(state: State, ref: str, image_map: dict[str, str], src: Path) -> 
     _wait_ready(state)
     _bootstrap(state, config)
 
-    for key, value in settings.admin_settings.items():
-        run(compose.compose_cmd(state.project, state.compose_json, "exec", "-T", state.app_service,
-                                "curl", "--fail-with-body", "-sS", "-X", "PUT", "-d", value,
-                                f"http://localhost:{APP_PORT}/api/admin/settings/{key}"))
-    ok(f"Applied CI's {len(settings.admin_settings)} settings")
+    _apply_settings(state, admin_settings)
 
     state.ready = True
     state.save()
@@ -622,6 +674,33 @@ def _run_stack(state: State, ref: str, image_map: dict[str, str], src: Path) -> 
     detail("Log in as dataverseAdmin / admin1")
     detail(_origin(state))
     detail(f"When you're done: gh dataverse-pr down {number} stops it; delete {number} removes it")
+
+
+def _place(state: State, base: dict) -> tuple[dict, dict[str, str]]:
+    """The compose file and CI's settings at the stack's ports (state.port_offset), and its URL."""
+    config = compose.shift_ports(copy.deepcopy(base), state.port_offset)
+    settings = dict(state.admin_settings)
+    state.stray_urls = []
+    if state.port_offset:
+        usual = compose.published_host_ports(base)
+        settings = {k: compose.move_urls(v, usual, state.port_offset) for k, v in settings.items()}
+        state.stray_urls = isolation.stray_urls(config, state.workdir / "src", usual, settings)
+        for stray in state.stray_urls:
+            warn(f"Still at the usual port, so a browser would reach another stack: {stray}")
+    app_port = next(p[1] for p in compose.published_ports(config)
+                    if p[0] == state.app_service and p[3] == APP_PORT)
+    state.url = f"http://localhost:{app_port}"
+    if state.port_offset:
+        _give_site_url(config["services"][state.app_service], state.url, settings)
+    return config, settings
+
+
+def _apply_settings(state: State, settings: dict[str, str]) -> None:
+    for key, value in settings.items():
+        run(compose.compose_cmd(state.project, state.compose_json, "exec", "-T", state.app_service,
+                                "curl", "--fail-with-body", "-sS", "-X", "PUT", "-d", value,
+                                f"http://localhost:{APP_PORT}/api/admin/settings/{key}"))
+    ok(f"Applied CI's {len(settings)} settings")
 
 
 def _origin(state: State) -> str:
@@ -695,7 +774,8 @@ def down(repo: str, number: Key) -> State:
     run(compose.compose_cmd(state.project, state.compose_json, "stop", "-t", "60"), capture=False)
     state.stopped = True
     state.save()
-    ok(f"{label(number)} is stopped. Its data and images are kept: up starts it again at {state.url}")
+    ok(f"{label(number)} is stopped. Its data and images are kept, and its ports are free for another stack: "
+       f"up starts it again at {state.url} once they're free")
     return state
 
 
