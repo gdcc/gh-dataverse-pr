@@ -11,7 +11,7 @@ import os
 import sys
 from typing import IO, Optional
 
-CONTRACT = 1
+CONTRACT = 2
 
 # Exit codes
 EXIT_OK = 0
@@ -28,8 +28,14 @@ REASONS = {
     "ci_needs_approval": "CI is waiting for a maintainer to approve it.",
     "artifact_forbidden": "GitHub refused to download CI's artifact with this token.",
     "not_found": "No such pull request or branch.",
+    "no_stack": "The target has no stack on this machine.",
+    "not_finished": "The target's stack never finished starting, so down has nothing to stop.",
+    "needs_confirmation": "delete wasn't confirmed (--json needs --yes).",
     "leftover_stack": "This target has a stack left over from a run that didn't finish.",
-    "other_stack_up": "Another stack is up; one runs at a time.",
+    "no_ci_settings": "The commit is older than CI's stack setup, and using the base branch's settings wasn't agreed (--base-settings).",
+    "stack_exists": "up --build-locally was given a target that already has a stack.",
+    "not_isolated": "A compose file shares part of the machine with other stacks, so its stack runs alone.",
+    "other_build_running": "Another target is building its images on this machine; one build runs at a time.",
     "ports_busy": "A port the stack needs is taken.",
     "docker_unavailable": "Docker or Docker Compose can't be used.",
     "machine_not_ready": "The machine's checks failed (see the human output).",

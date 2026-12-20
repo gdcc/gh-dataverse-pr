@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import compose, github, windows
+from . import ports as portmap
 from .util import GREEN, ORANGE, RED, DvprError, detail, fail, ok, paint, say, warn
 
 MIN_PYTHON = (3, 9)
@@ -319,8 +320,12 @@ def check_ports(repo: str, ref: str, label: str) -> Check:
     busy = [(svc, port) for svc, port, ip, _ in ports if port_in_use(port, ip)]
     if busy:
         listing = ", ".join(f"{port} for {svc} (held by {holder(port)})" for svc, port in busy)
-        return Check("Ports", FAIL, f"in use: {listing}",
-                     "Stop whatever holds them, such as your own docker-compose-dev.yml stack.")
+        offset = portmap.find_offset(ports, set(), port_in_use)
+        if offset is None:
+            return Check("Ports", FAIL, f"in use: {listing}, and no free set 10000 up either",
+                         "Stop whatever holds them, such as another stack or your own docker-compose-dev.yml stack.")
+        return Check("Ports", OK, f"in use: {listing}; a stack would use them {offset} higher "
+                                  f"(Dataverse at {next((p[1] + offset for p in ports if p[3] == 8080), '?')})")
     return Check("Ports", OK, f"{len(ports)} free ({', '.join(str(p[1]) for p in sorted(ports, key=lambda p: p[1]))})")
 
 

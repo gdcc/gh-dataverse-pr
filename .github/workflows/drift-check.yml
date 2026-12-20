@@ -2,7 +2,8 @@ name: CI Settings Drift Check
 
 # The tool reads CI's settings out of the Bash in IQSS/dataverse's start-dataverse-stack action
 # (see dataverse_pr/ci_settings.py). This checks every day that it still can, against develop,
-# so a change there shows up here rather than when someone runs `up`.
+# so a change there shows up here rather than when someone runs `up`. The isolation job checks
+# that its docker-compose-dev.yml still lets stacks run side by side without sharing anything.
 
 on:
   schedule:
@@ -27,3 +28,21 @@ jobs:
           'action.yml')"
       - name: Parse it
         run: python -m dataverse_pr.ci_settings action.yml
+
+  isolation:
+    name: Check docker-compose-dev.yml on IQSS/dataverse develop keeps stacks apart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: IQSS/dataverse
+          ref: develop
+          path: dataverse
+          sparse-checkout: |
+            docker-compose-dev.yml
+            .env
+            conf
+          sparse-checkout-cone-mode: false
+      - name: Check it
+        run: python3 -m dataverse_pr.isolation dataverse
