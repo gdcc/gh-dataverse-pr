@@ -8,7 +8,7 @@ can change in any release. Parse the JSON, never the messages.
 
 ```
 gh dataverse-pr contract
-{"contract": 2, "version": "0.3.0", "reasons": [...]}
+{"contract": 2, "version": "<release>", "reasons": [...]}
 ```
 
 Check `contract` before anything else and refuse a number you don't know. `version` is the release
@@ -118,6 +118,7 @@ images and `url`, no download or build.
 | `not_finished` | `down` was given a stack that never finished starting. | Ask a person whether to `delete` it. |
 | `needs_confirmation` | `delete` wasn't confirmed (`--json` without `--yes`). Nothing was removed. | Ask a person; `down` stops a stack and keeps it. |
 | `leftover_stack` | This target has a stack left from a run that didn't finish. | `--replace`, or ask a person to `delete` it. |
+| `stack_exists` | `up --build-locally` was given a target that already has a stack. Nothing changed. | Ask a person whether to `delete` it first. |
 | `no_ci_settings` | The commit is older than CI's stack setup (no `start-dataverse-stack` action), and using the base branch's settings wasn't agreed. Nothing was started. | Ask a person; `--base-settings` uses the base branch's, with results that may differ from CI's. |
 | `not_isolated` | A compose file shares part of the machine with other stacks (`message` says what), so its stack runs alone. | `down` the other stacks, or wait. |
 | `other_build_running` | Another target is building its images locally; one build runs at a time. | Wait for it, then retry. |
@@ -167,10 +168,10 @@ Each stack has the same fields as `up`'s success, without `ok` and `already_up`.
 
 ## Changes
 
-- **2** (0.3.0): `down` stops a stack and keeps it; `delete` removes it, as `down` did in 1, and needs
+- **2**: `down` stops a stack and keeps it; `delete` removes it, as `down` did in 1, and needs
   `--yes` with `--json`. Several stacks run at once, so `url` may not be port 8080, and
   `other_stack_up` is gone. New: `health` `stopped`; reasons `no_stack`, `not_finished`,
   `needs_confirmation`, `not_isolated`, `other_build_running`, `no_ci_settings`; fields `isolation`,
   `ci_settings_from`, `images.reused`, `images.newer_commit`; `up --base-settings`, `up --build-locally`;
   the `cache` command.
-- **1** (0.2.0): the first contract.
+- **1** (0.2.0): the first contract, with `--json`.

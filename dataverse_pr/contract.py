@@ -33,6 +33,7 @@ REASONS = {
     "needs_confirmation": "delete wasn't confirmed (--json needs --yes).",
     "leftover_stack": "This target has a stack left over from a run that didn't finish.",
     "no_ci_settings": "The commit is older than CI's stack setup, and using the base branch's settings wasn't agreed (--base-settings).",
+    "stack_exists": "up --build-locally was given a target that already has a stack.",
     "not_isolated": "A compose file shares part of the machine with other stacks, so its stack runs alone.",
     "other_build_running": "Another target is building its images on this machine; one build runs at a time.",
     "ports_busy": "A port the stack needs is taken.",

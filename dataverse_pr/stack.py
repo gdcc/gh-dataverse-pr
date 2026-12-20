@@ -84,6 +84,9 @@ class State:
     build_volumes: list[str] = field(default_factory=list)
     build_images: list[str] = field(default_factory=list)
     ready: bool = False
+    # The `up` process building this stack's images, while it does: a build whose process is gone
+    # (failed or interrupted) doesn't hold up the next one
+    build_pid: int = 0
     # Where CI's settings came from when the built commit has no start-dataverse-stack action:
     # the base branch, which the person agreed to. Empty when they came from the commit itself.
     settings_from: str = ""
@@ -183,10 +186,23 @@ def _check_no_other_build(number: Key, *, local: bool) -> None:
     and the like before `up` gives them per-PR names. Call under the lock when claiming."""
     if not local:
         return
-    building = [s for s in all_states() if s.pr != number and s.source == "local" and not s.commit]
+    building = [s for s in all_states() if s.pr != number and is_building(s)]
     if building:
         raise DvprError(f"{label(building[0].pr)} is building its images on this machine; one build runs at a time.",
                         hint="Wait for it to finish, then run up again.", code="other_build_running")
+
+
+def is_building(state: State) -> bool:
+    """A local build still running: its `up` process is alive and hasn't finished the images."""
+    if state.source != "local" or state.commit or not state.build_pid:
+        return False
+    try:
+        os.kill(state.build_pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def claimed_ports(except_pr: Key) -> dict[int, Key]:
@@ -262,6 +278,10 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
     because a local build was needed and declined. With replace, a stack this target left behind by a
     run that didn't finish is removed first; a healthy one is reused either way."""
     existing = State.load(number)
+    if existing and build_locally and (existing.ready or is_up(existing)):
+        raise DvprError(f"{label(number)} already has a stack ({existing.url}), from "
+                        f"{'a local build' if existing.source == 'local' else 'CI'}: --build-locally builds a new one.",
+                        hint=f"Remove the one there first: gh dataverse-pr delete {number}", code="stack_exists")
     if is_up(existing):
         ok(f"{label(number)} is already up at {existing.url}")
         return existing
@@ -315,6 +335,10 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
                      f"{newer[:8]}, so they test the PR against an older {pr.base_ref or 'base branch'}.")
                 if ask(f"Build today's {newer[:8]} locally instead? ({build.ESTIMATE}; "
                        "no means CI's images, as CI tested them)", flag="--build-locally"):
+                    if not doctor.report(doctor.check_build_tools(build.java_required(repo, pr.head_sha)),
+                                         ready="Ready to build locally"):
+                        raise DvprError("Can't build locally: fix the lines above, or answer no to use CI's images.",
+                                        code="cannot_build")
                     ci_build, newer = None, ""
                 else:
                     detail("Using CI's images as CI tested them")
@@ -442,6 +466,7 @@ def _base_candidates(pr: Key) -> list[build.BaseCandidate]:
 
 def _images_from_build(state: State, src: Path, java: github.JavaBuild | None = None) -> tuple[str, dict[str, str]]:
     before = build.snapshot()
+    state.build_pid = os.getpid()
     _remember_tags(state, before.tags)
     try:
         commit, build_label, built, war, reused = build.build(
@@ -801,7 +826,7 @@ def describe(state: State) -> dict:
 def clear_cache() -> None:
     """Remove the Maven cache, unless a build is using it."""
     with lock.held(state_root()):
-        building = [s for s in all_states() if s.source == "local" and not s.commit]
+        building = [s for s in all_states() if is_building(s)]
         if building:
             raise DvprError(f"{label(building[0].pr)} is building with the cache: clear it once that's done.",
                             code="other_build_running")
@@ -834,7 +859,7 @@ def status() -> None:
         say(f"  {state.url or '-'}  {health}")
         if state.newer_commit:
             say(paint(f"  CI's images predate today's merge commit {state.newer_commit[:8]}: to test that one, "
-                      "replace this stack with a local build (up --build-locally)", ORANGE))
+                      f"delete this stack, then up {state.pr} --build-locally", ORANGE))
         if state.settings_from:
             say(paint(f"  CI settings from {state.settings_from}, not its own commit: results may differ from CI's", ORANGE))
         detail(_origin(state) if state.commit else "not built yet")

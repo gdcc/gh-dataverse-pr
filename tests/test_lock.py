@@ -130,11 +130,24 @@ class ClaimTest(StateDirTest):
 
 class OtherStacksTest(StateDirTest):
     def test_one_local_build_at_a_time(self):
-        stack.State(repo="r", pr=2, source="local").save()
+        stack.State(repo="r", pr=2, source="local", build_pid=os.getpid()).save()
         with self.assertRaises(DvprError) as cm:
             stack._check_no_other_build(1, local=True)
         self.assertEqual(cm.exception.code, "other_build_running")
         stack._check_no_other_build(1, local=False)  # CI images: no build to clash with
+
+    def test_a_build_whose_process_is_gone_doesnt_block(self):
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        stack.State(repo="r", pr=2, source="local", build_pid=dead.pid).save()
+        stack._check_no_other_build(1, local=True)
+
+    def test_build_locally_refuses_a_target_that_has_a_stack(self):
+        stack.State(repo="r", pr=1, ready=True, url="http://localhost:8080", stopped=True).save()
+        with self.assertRaises(DvprError) as cm:
+            stack.up("r", 1, build_locally=True)
+        self.assertEqual(cm.exception.code, "stack_exists")
+        self.assertIn("delete 1", cm.exception.hint)
 
     def test_a_finished_build_doesnt_block(self):
         stack.State(repo="r", pr=2, source="local", commit="abc").save()
