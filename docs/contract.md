@@ -8,7 +8,7 @@ can change in any release. Parse the JSON, never the messages.
 
 ```
 gh dataverse-pr contract
-{"contract": 2, "version": "<release>", "reasons": [...]}
+{"contract": 3, "version": "<release>", "reasons": [...]}
 ```
 
 Check `contract` before anything else and refuse a number you don't know. `version` is the release
@@ -24,7 +24,7 @@ exit code, or changing what one means, takes a new number. [Changes](#changes) l
   stderr to people or log it; don't parse it.
 - **It never asks a question.** Where `up` would ask (building locally, Windows' warning), the answer
   is no, unless `--auto-approve` is given. Where `delete` would ask, the answer is no unless `--yes` is given.
-- Every object has `"contract": 2` and `"ok": true|false`.
+- Every object has `"contract": 3` and `"ok": true|false`.
 - **Exit codes:** `0` ok, `1` failed (the JSON says why), `2` bad arguments (no JSON; argparse's
   usage message is on stderr), `130` interrupted.
 
@@ -42,13 +42,14 @@ images and `url`, no download or build.
 | `--auto-approve` | Build locally if CI has no images (30 to 45 minutes). Without it, `up` fails instead. |
 | `--replace` | Remove a stack this target left behind by a run that didn't finish, then start. A healthy stack is reused; a stopped one is started again. |
 | `--build-locally` | Build the images on this machine from today's commit, even when CI has images. Without it, when CI's images predate today's merge commit, `up --json` uses CI's and reports `images.newer_commit`. |
+| `--beside` | For emergencies: start even though another stack is running, with every port 10000 higher. Sign-on, S3 and the test suites then reach the other stack. Without it, `up` fails with `other_stack_up`. |
 | `--base-settings` | If the commit is older than CI's stack setup (it has no `start-dataverse-stack` action), start it with the base branch's CI settings anyway. Without it, `up` fails with `no_ci_settings` before downloading or building. `--auto-approve` doesn't cover this. |
 
 ### Success
 
 ```json
 {
-  "contract": 2,
+  "contract": 3,
   "ok": true,
   "already_up": false,
   "target": 13017,
@@ -73,7 +74,7 @@ images and `url`, no download or build.
 | `target` | A number for a PR, a string for a branch. |
 | `kind` | `pr` or `branch`. |
 | `health` | `up`, `stopped` (by `down`: `up` starts it again), `not_answering` (was up, isn't now) or `not_finished` (never finished starting). After a successful `up`, always `up`. |
-| `url` | Where Dataverse answers, from the host. Several stacks can run at once, so don't assume port 8080. |
+| `url` | Where Dataverse answers, from the host: port 8080 unless the stack was started with `--beside`. Read it rather than assume. |
 | `version` | What `/api/info/version` says, or `null` if it isn't answering. |
 | `commit` | The commit the images were built from: for a PR, usually CI's merge commit, not the PR's head. |
 | `images.source` | `ci` (the PR's CI artifact) or `local` (built on this machine). |
@@ -85,7 +86,7 @@ images and `url`, no download or build.
 | `app_service` | The Compose service that runs Dataverse. |
 | `containers` | Compose service name to container name, for `docker logs` and `docker exec`. |
 | `project` | The Compose project name; every container, volume and network carries its label. |
-| `isolation.port_offset` | How far this stack's ports are from the compose file's: 0 for the first stack, 10000 for the next... |
+| `isolation.port_offset` | How far this stack's ports are from the compose file's: 0, or 10000 and up for a stack started with `--beside`. |
 | `isolation.shared` | What the compose file shares with any other stack (an external network or volume, the host's network, a writable mount from the machine, the Docker socket). Not empty: the stack runs alone. |
 | `isolation.stray_urls` | On a moved stack, `localhost` URLs still at the usual ports, which lead a browser to another stack: where, and the URL. |
 | `ci_settings_from` | `null` when CI's settings came from the built commit itself. A branch name (the base branch) when the commit had none and `--base-settings` was agreed: results on this stack may differ from CI's. |
@@ -94,7 +95,7 @@ images and `url`, no download or build.
 
 ```json
 {
-  "contract": 2,
+  "contract": 3,
   "ok": false,
   "target": 12639,
   "reason": "images_expired",
@@ -122,7 +123,8 @@ images and `url`, no download or build.
 | `no_ci_settings` | The commit is older than CI's stack setup (no `start-dataverse-stack` action), and using the base branch's settings wasn't agreed. Nothing was started. | Ask a person; `--base-settings` uses the base branch's, with results that may differ from CI's. |
 | `not_isolated` | A compose file shares part of the machine with other stacks (`message` says what), so its stack runs alone. | `down` the other stacks, or wait. |
 | `other_build_running` | Another target is building its images locally; one build runs at a time. | Wait for it, then retry. |
-| `ports_busy` | No free set of ports: every step up (8080, 18080, ...) is taken. | `down` another stack, or free a port (`message` says which and by what). |
+| `other_stack_up` | Another stack is running, and one runs at a time. Nothing was downloaded or started. | `down` the stack the hint names, then retry. `--beside` only in an emergency. |
+| `ports_busy` | A standard port is held by another program (with `--beside`: no free set of ports). | Free the port (`message` says which and by what). |
 | `docker_unavailable` | Docker or Docker Compose can't be used. | Fix the machine. |
 | `machine_not_ready` | The machine's checks failed. | See stderr, or run `doctor`. |
 | `cannot_build` | No CI images, and this machine can't build locally. | See stderr; `hint` says why there were no images. |
@@ -145,7 +147,7 @@ nothing to remove. Without `--yes` it removes nothing and fails with `needs_conf
 without `--json` is shown what goes and asked.
 
 ```json
-{"contract": 2, "ok": true, "target": 13017}
+{"contract": 3, "ok": true, "target": 13017}
 ```
 
 On failure: the same failure object as `up`.
@@ -153,7 +155,7 @@ On failure: the same failure object as `up`.
 ## `cache --json`
 
 ```json
-{"contract": 2, "ok": true, "path": "/home/me/.cache/gh-dataverse-pr/m2", "bytes": 1234567890}
+{"contract": 3, "ok": true, "path": "/home/me/.cache/gh-dataverse-pr/m2", "bytes": 1234567890}
 ```
 
 The Maven downloads local builds keep. With `--clear --yes` it removes them and returns `"bytes": 0`;
@@ -162,13 +164,17 @@ without `--yes` it fails with `needs_confirmation`, and with `other_build_runnin
 ## `status --json`
 
 ```json
-{"contract": 2, "ok": true, "stacks": [ { ...a stack, as in up's success... } ]}
+{"contract": 3, "ok": true, "stacks": [ { ...a stack, as in up's success... } ]}
 ```
 
 Each stack has the same fields as `up`'s success, without `ok` and `already_up`.
 
 ## Changes
 
+- **3**: one stack at a time. `up` fails with `other_stack_up` while another stack runs (it came
+  back), unless `--beside`; it never moves ports otherwise, and fails with `ports_busy` if another
+  program holds one. `down` frees the stack's ports, and `up` of a stopped stack takes the standard
+  ports again, so its `url` can change from a moved one back to port 8080.
 - **2**: `down` stops a stack and keeps it; `delete` removes it, as `down` did in 1, and needs
   `--yes` with `--json`. Several stacks run at once, so `url` may not be port 8080, and
   `other_stack_up` is gone. New: `health` `stopped`; reasons `no_stack`, `not_finished`,

@@ -40,14 +40,15 @@ JSON_HELP = ("print one JSON object on stdout for programs (docs/contract.md); "
 # tools that drive this one read it instead of keeping their own notes.
 EPILOG = """\
 how it behaves:
-  several stacks    run at once, such as develop beside a PR. The first gets the compose
-                    file's ports (Dataverse on 8080); each other one gets every port 10000
-                    higher (18080...). up and status print each stack's URL: use that, not 8080.
-                    Dataverse's own test suites expect the usual ports (8080, Keycloak on 8090,
-                    LocalStack on 4566): run them only against a stack that has them.
-  down              stops a stack and keeps its data, images and URL, and frees its ports for
-                    the next stack; up starts it again in about a minute, without downloading
-                    or building, once its ports are free.
+  one stack         runs at a time, on the compose file's ports (Dataverse on 8080). up refuses
+                    while another runs: Dataverse's test suites and sign-on reach Keycloak on
+                    8090 and LocalStack on 4566 whatever port Dataverse is on, so a second
+                    stack's logins and uploads would reach the first. Switch with down, then up.
+  --beside          for emergencies only: up starts a second stack anyway, every port 10000
+                    higher (18080...). Sign-on, S3 and the test suites then reach the other one.
+  down              stops a stack, keeps its data and images, and frees all its ports; up
+                    starts it again in about a minute, without downloading or building, on the
+                    standard ports (a stack that ran with --beside moves back to them).
   delete            removes the stack, its data and its images. Locally built images take
                     30 to 45 minutes to build again; CI's can be downloaded for 7 days. It lists
                     what goes and asks first; --yes doesn't ask (and --json needs it).
@@ -100,6 +101,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="if the commit is older than CI's stack setup (no start-dataverse-stack action), "
                         "start it with the base branch's CI settings anyway; results may differ from CI's. "
                         "--auto-approve doesn't cover this")
+    p.add_argument("--beside", action="store_true",
+                   help="for emergencies: start next to a running stack, on ports 10000 up. Sign-on, S3 "
+                        "and the test suites then reach the other stack (Keycloak 8090, LocalStack 4566)")
     p.add_argument("--json", action="store_true", help=JSON_HELP)
     p = sub.add_parser("down", help="stop a PR's or branch's stack, keeping its data and images: up starts it again")
     p.add_argument("pr", type=target, metavar="target",
@@ -191,7 +195,8 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 already = stack.is_up(stack.State.load(args.pr))
                 state = stack.up(args.repo, args.pr, auto_approve=args.auto_approve, replace=args.replace,
-                                 base_settings=args.base_settings, build_locally=args.build_locally)
+                                 base_settings=args.base_settings, build_locally=args.build_locally,
+                                 beside=args.beside)
             except stack.Declined as e:
                 say(e.message)
                 out.emit(contract.failure(the_target, e.code, e.message, e.hint))

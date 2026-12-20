@@ -11,7 +11,7 @@ import os
 import sys
 from typing import IO, Optional
 
-CONTRACT = 2
+CONTRACT = 3
 
 # Exit codes
 EXIT_OK = 0
@@ -37,6 +37,7 @@ REASONS = {
     "not_isolated": "A compose file shares part of the machine with other stacks, so its stack runs alone.",
     "other_build_running": "Another target is building its images on this machine; one build runs at a time.",
     "ports_busy": "A port the stack needs is taken.",
+    "other_stack_up": "Another stack is running: one runs at a time (down it, or --beside in an emergency).",
     "docker_unavailable": "Docker or Docker Compose can't be used.",
     "machine_not_ready": "The machine's checks failed (see the human output).",
     "cannot_build": "There are no CI images and this machine can't build locally.",

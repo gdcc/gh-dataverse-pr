@@ -46,11 +46,18 @@ The first start takes a few minutes. When it finishes:
 
 If the PR is already up, `up` just prints its URL.
 
-### Several at once
+### One at a time
 
-Start another target while one is up, for example `develop` to reproduce a bug next to the PR that fixes it. Its ports move 10000 up, so it's at <http://localhost:18080>; a third goes to 28080. A stack holds its ports until `down` or `delete`. `--json` gives each stack's `url`.
+One stack runs at a time, on the compose file's ports. `up` refuses while another is running (`other_stack_up`): Dataverse's test suites and its sign-on reach Keycloak at `localhost:8090` and LocalStack at `localhost:4566` whatever port Dataverse is on, so a second stack's logins, tokens and uploads would reach the first one's. To reproduce a bug on develop, then test the PR that fixes it:
 
-The Dataverse UI and API work the same on every stack. Services that send the browser to a `localhost` URL (Keycloak login, the previewers) follow their stack's ports. The `s3` store's presigned URLs don't: they name `s3.localhost:4566` for containers and browsers alike, so direct downloads from that store only work on the stack at the compose file's own ports.
+```sh
+gh dataverse-pr up develop       # reproduce the bug
+gh dataverse-pr down develop     # stops it, keeps it, frees its ports
+gh dataverse-pr up 12345         # the PR, on the standard ports
+gh dataverse-pr down 12345       # and back: up develop starts it again in about a minute
+```
+
+In an emergency, `up --beside` starts a second stack anyway, with every port 10000 higher (<http://localhost:18080>, then 28080). Its UI and API work, but sign-on, the `s3` store's presigned URLs (`s3.localhost:4566`) and the test suites reach the other stack. Once stopped, it comes back on the standard ports: `up` recreates its containers there, keeping its data, and applies CI's settings again for those ports.
 
 Two local builds don't run at once: the second `up` stops and says so. A CI download beside a build is fine.
 

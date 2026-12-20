@@ -14,7 +14,7 @@ class HelpTest(unittest.TestCase):
             self.assertIn(f"    {command} ", self.text)
 
     def test_the_behaviour_programs_rely_on_is_described(self):
-        for fact in ("several stacks", "18080", "keeps its data", "removes the stack", "--yes",
+        for fact in ("one stack", "--beside", "18080", "frees all its ports", "keeps its data", "removes the stack", "--yes",
                      "--auto-approve", "fresh database", "gh dataverse-pr contract"):
             self.assertIn(fact, self.text)
 
