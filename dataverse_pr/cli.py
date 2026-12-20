@@ -7,7 +7,7 @@ import re
 import signal
 import sys
 
-from . import __version__, contract, doctor, github, stack, util, windows
+from . import __version__, build, contract, doctor, github, stack, util, windows
 from .util import DvprError, Key, ask, detail, fail, ok, require_programs, say, step
 
 
@@ -55,6 +55,11 @@ how it behaves:
   old commits       a commit older than CI's stack setup (merged or stale PRs) has no CI
                     settings: up stops before downloading or building. --base-settings uses
                     the base branch's instead; results may then differ from CI's.
+  maven cache       local builds keep Maven's downloads in ~/.cache/gh-dataverse-pr, never
+                    ~/.m2; `gh dataverse-pr cache` shows its size, --clear removes it.
+  faster builds     a local build reuses CI's compiled classes when CI has them (PRs from
+                    forks included), and another stack's base image when built from the same
+                    files. It builds the base image for this machine's platform only.
   --json            one JSON object on stdout, for programs. `gh dataverse-pr contract` prints
                     the contract number; docs/contract.md in this tool's repository is the spec.
 
@@ -98,6 +103,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="don't ask; needed with --json")
     p.add_argument("--json", action="store_true", help=JSON_HELP)
     p = sub.add_parser("status", help="list the stacks on this machine")
+    p.add_argument("--json", action="store_true", help=JSON_HELP)
+    p = sub.add_parser("cache", help="show the Maven downloads kept between local builds; --clear removes them")
+    p.add_argument("--clear", action="store_true", help="remove the cache (asks first; the next build downloads again)")
+    p.add_argument("--yes", action="store_true", help="don't ask; needed with --json")
     p.add_argument("--json", action="store_true", help=JSON_HELP)
     sub.add_parser("doctor", help="check this machine has everything up needs (up runs this itself)")
     sub.add_parser("contract", help="print the version of the --json contract (docs/contract.md)")
@@ -145,6 +154,21 @@ def main(argv: list[str] | None = None) -> int:
                 out.emit({"ok": True, "stacks": stack.status_data()})
             else:
                 stack.status()
+            return 0
+        if args.command == "cache":
+            path = build.maven_repo()
+            size = build.dir_size(path)
+            if args.clear and size:
+                say(f"The Maven cache at {path} holds {size / 1e9:.1f} GB: the next local build downloads it again.")
+                if not ask("Clear it?", auto_approve=args.yes, flag="--yes"):
+                    raise DvprError("Nothing was cleared.", code="needs_confirmation", hint="Pass --yes to clear it.")
+                stack.clear_cache()
+                ok("Cleared")
+                size = 0
+            elif not args.clear:
+                say(f"{path}: {size / 1e9:.1f} GB of Maven downloads, kept between local builds")
+                detail("gh dataverse-pr cache --clear removes it")
+            out.emit({"ok": True, "path": str(path), "bytes": size})
             return 0
         if args.command == "doctor":
             return 0 if run_doctor(args.repo) else 1

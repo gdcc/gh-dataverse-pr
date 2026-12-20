@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -162,6 +163,59 @@ def find_build(pr: Source) -> Build:
         raise NoArtifact(REASON_NOT_PRODUCED, "No CI-built images: CI failed on this commit.",
                          hint=failed[0]["html_url"])
     raise NoArtifact(REASON_NOT_PRODUCED, "No CI-built images: CI didn't save any for this commit.")
+
+
+# Uploaded by the unit-test job of IQSS/dataverse's .github/workflows/maven_unit_test.yml, for every PR
+# (forks included) and branch push, kept 3 days: the compiled target/ directory and the io/gdcc
+# modules it installed. CI's own image build reuses it (dataverse_tests.yml, use-maven-build).
+JAVA_ARTIFACT = "java-artifacts"
+_CHECKOUT_SHA = re.compile(r"git log -1 --format=%H\s*\n\S*\s*([0-9a-f]{40})\b")
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+@dataclass
+class JavaBuild:
+    run_id: int
+    run_url: str
+    commit: str  # the commit CI checked out and compiled: for a PR, its merge commit at the time
+
+
+def job_log(repo: str, job_id: int) -> str:
+    proc = subprocess.run(["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs", "--allow-escape-sequences"],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        return ""
+    return _ANSI.sub("", proc.stdout.decode(errors="replace"))
+
+
+def checkout_commit(log: str) -> str | None:
+    """The commit actions/checkout checked out, from a job's log: it prints `git log -1 --format=%H`."""
+    m = _CHECKOUT_SHA.search(log)
+    return m.group(1) if m else None
+
+
+def find_java_build(pr: Source) -> JavaBuild | None:
+    """The newest unexpired java-artifacts from CI's runs on the head commit, and the commit it was
+    compiled from. None if there's none, or the commit can't be told: then everything is compiled here."""
+    event = "pull_request" if isinstance(pr, PullRequest) else "push"
+    runs = api(f"repos/{pr.repo}/actions/runs?head_sha={pr.head_sha}&event={event}&per_page=100")
+    for wf_run in sorted(runs["workflow_runs"], key=lambda r: r["created_at"], reverse=True):
+        artifacts = api(f"repos/{pr.repo}/actions/runs/{wf_run['id']}/artifacts?name={JAVA_ARTIFACT}")["artifacts"]
+        if not any(not a["expired"] for a in artifacts):
+            continue
+        # Every job of a run checks out the same commit (GITHUB_SHA)
+        jobs = api(f"repos/{pr.repo}/actions/runs/{wf_run['id']}/jobs?per_page=100")["jobs"]
+        for job in jobs:
+            if job.get("conclusion") != "success":
+                continue
+            commit = checkout_commit(job_log(pr.repo, job["id"]))
+            if commit:
+                return JavaBuild(run_id=wf_run["id"], run_url=wf_run["html_url"], commit=commit)
+    return None
+
+
+def download_java(repo: str, java: JavaBuild, dest: Path) -> None:
+    run(["gh", "run", "download", str(java.run_id), "-R", repo, "-n", JAVA_ARTIFACT, "-D", str(dest)])
 
 
 def download(repo: str, build: Build, dest: Path) -> None:

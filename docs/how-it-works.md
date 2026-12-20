@@ -55,12 +55,18 @@ The daily [drift check](../.github/workflows/drift-check.yml) runs `python3 -m d
 
 ## Local builds
 
-The build follows CI's Build Containers job. It shallow-fetches `refs/pull/<N>/merge` (the PR's head if it has merge conflicts), or `refs/heads/<branch>` for a branch, builds the base image, then runs `mvn -Pct package`.
+The build follows CI's Build Containers job: build the base image, then `mvn -Pct package`. Three things make it minutes rather than three quarters of an hour, none of which changes what's built:
+
+- **CI's compiled classes.** CI's unit-test job runs on every PR, from forks too, and uploads `java-artifacts`: its compiled `target/` and the `io/gdcc` modules it installed, kept 3 days. CI's own image build reuses them (`use-maven-build`). So does `up`: it reads the commit that job checked out from its log, fetches exactly that commit, restores the classes and builds with `-Dmaven.main.skip=true`. The stack then runs the classes CI tested. Without `java-artifacts`, or if GitHub no longer serves that commit, it fetches `refs/pull/<N>/merge` (the PR's head if it has merge conflicts), or `refs/heads/<branch>`, and compiles everything.
+- **The base image for this machine only.** `modules/container-base` builds `linux/amd64` and `linux/arm64`; the one that isn't this machine's runs under emulation, and the stack never uses it. `up` builds the native one.
+- **A base image already here.** CI always builds the base image, as a PR may change it. `up` does too, unless another stack on this machine has a base image with the tag this commit's poms ask for (`mvn help:evaluate`), built from a commit with identical files in `modules/container-base`. Then it reuses that one.
+
+`status --json` lists what a build reused under `images.reused`.
 
 To leave no trace:
 
-- Maven's repository is `-Dmaven.repo.local` in the working directory, not `~/.m2`.
-- JGit's config goes to the working directory (`XDG_CONFIG_HOME`), not `~/.config`.
+- Maven's downloads are kept between builds in the tool's own cache, `~/.cache/gh-dataverse-pr/m2` (`$XDG_CACHE_HOME`), never `~/.m2`. `gh dataverse-pr cache` shows its size and `--clear` removes it. A PR's own modules (`io/gdcc/dataverse-*`, `edu/harvard/iq/dataverse*`) are removed from it before and after each build, so no build picks up another PR's. One build runs at a time, so two never share it.
+- JGit's config goes to the tool's cache directory (`XDG_CONFIG_HOME`), not `~/.config`.
 - buildx runs with its own `--config`, so `~/.docker` is untouched.
-- The source and Maven repository are deleted once the images exist.
+- The source is deleted once the images exist.
 - The build cache records, buildx builders, volumes and helper images the build adds to Docker are recorded in the PR's state, and `delete` removes exactly those.

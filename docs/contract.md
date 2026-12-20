@@ -78,6 +78,7 @@ images and `url`, no download or build.
 | `images.source` | `ci` (the PR's CI artifact) or `local` (built on this machine). |
 | `images.run_url` | The CI run the images came from, for `ci`. |
 | `images.build` | What a local build built (such as `refs/pull/123/merge`), for `local`. |
+| `images.reused` | What a local build reused instead of building: CI's compiled classes (with the run's URL), another stack's base image. Empty for `ci`. |
 | `admin` | The superuser the bootstrap creates. |
 | `app_service` | The Compose service that runs Dataverse. |
 | `containers` | Compose service name to container name, for `docker logs` and `docker exec`. |
@@ -145,6 +146,15 @@ without `--json` is shown what goes and asked.
 
 On failure: the same failure object as `up`.
 
+## `cache --json`
+
+```json
+{"contract": 2, "ok": true, "path": "/home/me/.cache/gh-dataverse-pr/m2", "bytes": 1234567890}
+```
+
+The Maven downloads local builds keep. With `--clear --yes` it removes them and returns `"bytes": 0`;
+without `--yes` it fails with `needs_confirmation`, and with `other_build_running` while a build uses it.
+
 ## `status --json`
 
 ```json
@@ -159,5 +169,5 @@ Each stack has the same fields as `up`'s success, without `ok` and `already_up`.
   `--yes` with `--json`. Several stacks run at once, so `url` may not be port 8080, and
   `other_stack_up` is gone. New: `health` `stopped`; reasons `no_stack`, `not_finished`,
   `needs_confirmation`, `not_isolated`, `other_build_running`, `no_ci_settings`; fields `isolation`,
-  `ci_settings_from`; `up --base-settings`.
+  `ci_settings_from`, `images.reused`; `up --base-settings`; the `cache` command.
 - **1** (0.2.0): the first contract.

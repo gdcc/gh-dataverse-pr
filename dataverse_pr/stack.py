@@ -68,6 +68,8 @@ class State:
     # "ci": images from the PR's CI artifact; "local": built on this machine
     source: str = "ci"
     build_label: str = ""
+    # What a local build reused instead of building (CI's compiled classes, another stack's base image)
+    build_reused: list[str] = field(default_factory=list)
     # Public images that `up` pulled, so `down` removes them again
     pulled_images: list[str] = field(default_factory=list)
     # The person's own gdcc/* images before up replaced their names; put back by `down` if up was
@@ -307,7 +309,13 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
     if ci_build:
         ref, image_map = _images_from_artifact(state, ci_build, src)
     else:
-        ref, image_map = _images_from_build(state, src)
+        java = github.find_java_build(pr)
+        if java:
+            ok(f"CI compiled {java.commit[:8]}: building from its classes, as CI's image build does")
+            detail(java.run_url)
+        else:
+            detail("No compiled classes from CI to reuse: compiling here")
+        ref, image_map = _images_from_build(state, src, java)
     _run_stack(state, ref, image_map, src)
     return state
 
@@ -374,11 +382,25 @@ def _images_from_artifact(state: State, ci_build: github.Build, src: Path) -> tu
     return ref, image_map
 
 
-def _images_from_build(state: State, src: Path) -> tuple[str, dict[str, str]]:
+def _base_candidates(pr: Key) -> list[build.BaseCandidate]:
+    """Base images other stacks on this machine have, with the commit each was built from."""
+    found = []
+    for other in all_states():
+        if other.pr == pr or not other.commit:
+            continue
+        prefix = images.tag_prefix(other.pr)
+        found += [build.BaseCandidate(image=ref, commit=other.commit) for ref in images.pr_tags(other.pr)
+                  if ref.startswith(prefix + "gdcc/base:")]
+    return found
+
+
+def _images_from_build(state: State, src: Path, java: github.JavaBuild | None = None) -> tuple[str, dict[str, str]]:
     before = build.snapshot()
     _remember_tags(state, before.tags)
     try:
-        commit, build_label, built, war = build.build(state.repo, state.pr, state.workdir, before)
+        commit, build_label, built, war, reused = build.build(
+            state.repo, state.pr, state.workdir, before,
+            java=java, base_candidates=_base_candidates(state.pr))
     except DvprError as e:
         e.code = e.code or "build_failed"
         raise
@@ -393,6 +415,7 @@ def _images_from_build(state: State, src: Path) -> tuple[str, dict[str, str]]:
         state.save()
     state.commit = commit
     state.build_label = build_label
+    state.build_reused = reused
     state.save()
     image_map = _adopt(state, built, before.tags)
 
@@ -718,7 +741,8 @@ def describe(state: State) -> dict:
         "url": state.url or None,
         "version": version,
         "commit": state.commit or None,
-        "images": {"source": state.source, "run_url": state.run_url or None, "build": state.build_label or None},
+        "images": {"source": state.source, "run_url": state.run_url or None, "build": state.build_label or None,
+                   "reused": state.build_reused},
         "admin": {"user": "dataverseAdmin", "password": "admin1"},
         "app_service": state.app_service or None,
         "containers": containers,
@@ -728,12 +752,25 @@ def describe(state: State) -> dict:
     }
 
 
+def clear_cache() -> None:
+    """Remove the Maven cache, unless a build is using it."""
+    with lock.held(state_root()):
+        building = [s for s in all_states() if s.source == "local" and not s.commit]
+        if building:
+            raise DvprError(f"{label(building[0].pr)} is building with the cache: clear it once that's done.",
+                            code="other_build_running")
+        shutil.rmtree(build.maven_repo(), ignore_errors=True)
+
+
 def status_data() -> list[dict]:
     return [describe(s) for s in all_states()]
 
 
 def status() -> None:
     states = all_states()
+    cache = build.dir_size(build.maven_repo())
+    if cache:
+        detail(f"Maven cache for local builds: {cache / 1e9:.1f} GB (gh dataverse-pr cache)")
     if not states:
         say("No stacks.")
         return

@@ -1,0 +1,131 @@
+"""The shortcuts that make a local build minutes, and the checks that keep it what CI builds."""
+import io
+import os
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from dataverse_pr import build, github, tarsafe
+from dataverse_pr.util import DvprError
+
+LOG = """2026-12-18T15:51:00.3945736Z HEAD is now at 14df151 Merge 280f117f into fa112e1a
+2026-12-18T15:51:00.3959344Z ##[endgroup]
+2026-12-18T15:51:00.4020472Z [command]/usr/bin/git log -1 --format=%H
+2026-12-18T15:51:00.4051900Z 14df1518cc1caac98fed05814bea79ce030ac2ae
+"""
+
+
+class CheckoutCommitTest(unittest.TestCase):
+    def test_reads_the_full_sha_checkout_prints(self):
+        self.assertEqual(github.checkout_commit(LOG), "14df1518cc1caac98fed05814bea79ce030ac2ae")
+
+    def test_no_sha_no_guess(self):
+        self.assertIsNone(github.checkout_commit("HEAD is now at 14df151 Merge ..."))
+
+
+class BaseReuseTest(unittest.TestCase):
+    WANTED = "gdcc/base:6.14-noble-p7.2026.9-j21"
+    MINE = {"modules/container-base/pom.xml": "a1", "modules/container-base/src/Dockerfile": "b2"}
+
+    def reuse(self, candidates, theirs):
+        with mock.patch.object(build, "local_tree", return_value=self.MINE), \
+                mock.patch.object(github, "tree", return_value={p: {"sha": s} for p, s in theirs.items()}):
+            return build.reusable_base("r", Path("/src"), self.WANTED, candidates)
+
+    def test_same_tag_and_files_is_reused(self):
+        c = build.BaseCandidate("dvpr-develop/" + self.WANTED, "abc")
+        self.assertEqual(self.reuse([c], {**self.MINE, "src/main/Other.java": "zz"}), c)
+
+    def test_a_changed_file_is_built(self):
+        c = build.BaseCandidate("dvpr-develop/" + self.WANTED, "abc")
+        changed = dict(self.MINE, **{"modules/container-base/src/Dockerfile": "XX"})
+        self.assertIsNone(self.reuse([c], changed))
+
+    def test_another_tag_is_built(self):
+        c = build.BaseCandidate("dvpr-develop/gdcc/base:6.13-noble-p7.2026.9-j21", "abc")
+        self.assertIsNone(self.reuse([c], self.MINE))
+
+    def test_a_candidate_without_a_commit_is_skipped(self):
+        self.assertIsNone(self.reuse([build.BaseCandidate("dvpr-develop/" + self.WANTED, "")], self.MINE))
+
+
+def make_tar(path, members):
+    with tarfile.open(path, "w") as t:
+        for name, kind in members:
+            info = tarfile.TarInfo(name)
+            if kind == "dir":
+                info.type = tarfile.DIRTYPE
+                t.addfile(info)
+            elif kind == "link":
+                info.type = tarfile.SYMTYPE
+                info.linkname = "/etc/passwd"
+                t.addfile(info)
+            else:
+                info.size = len(kind)
+                t.addfile(info, io.BytesIO(kind))
+
+
+class TarSafeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_restores_ci_output_into_the_checkout_and_maven_repo(self):
+        arch = self.dir / "a"
+        arch.mkdir()
+        make_tar(arch / "java-builddir.tar", [("target/", "dir"), ("target/classes/A.class", b"x"),
+                                             ("elsewhere.txt", b"no")])
+        make_tar(arch / "java-m2-selection.tar", [
+            ("home/runner/.m2/repository/io/gdcc/dataverse-spi/2.1.0-M1/dataverse-spi-2.1.0-M1.jar", b"j")])
+        src, m2 = self.dir / "src", self.dir / "m2"
+        build.restore_java(arch, src, m2)
+        self.assertEqual((src / "target/classes/A.class").read_bytes(), b"x")
+        self.assertFalse((src / "elsewhere.txt").exists())
+        self.assertTrue((m2 / "io/gdcc/dataverse-spi/2.1.0-M1/dataverse-spi-2.1.0-M1.jar").exists())
+
+    def test_refuses_paths_that_climb_out(self):
+        make_tar(self.dir / "bad.tar", [("target/../../evil", b"x")])
+        with self.assertRaises(DvprError):
+            tarsafe.extract(self.dir / "bad.tar", self.dir / "out")
+        self.assertFalse((self.dir / "evil").exists())
+
+    def test_refuses_links(self):
+        make_tar(self.dir / "link.tar", [("target/passwd", "link")])
+        with self.assertRaises(DvprError):
+            tarsafe.extract(self.dir / "link.tar", self.dir / "out")
+
+
+class CacheTest(unittest.TestCase):
+    def test_cache_is_the_tools_own_never_m2(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": tmp}):
+            self.assertEqual(build.maven_repo(), Path(tmp) / "gh-dataverse-pr" / "m2")
+        self.assertNotIn(".m2", str(build.maven_repo()))
+
+    def test_a_prs_own_modules_never_stay_for_the_next_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m2 = Path(tmp)
+            for keep in ("io/gdcc/xoai-common/1.0/x.jar", "org/apache/x/1/x.jar"):
+                (m2 / keep).parent.mkdir(parents=True)
+                (m2 / keep).write_text("")
+            for gone in ("io/gdcc/dataverse-spi/2.1.0-M1/s.jar", "edu/harvard/iq/dataverse/6.13/d.war"):
+                (m2 / gone).parent.mkdir(parents=True)
+                (m2 / gone).write_text("")
+            build.purge_private(m2)
+            self.assertTrue((m2 / "io/gdcc/xoai-common").exists())
+            self.assertTrue((m2 / "org/apache/x").exists())
+            self.assertFalse((m2 / "io/gdcc/dataverse-spi").exists())
+            self.assertFalse((m2 / "edu/harvard/iq/dataverse").exists())
+
+    def test_native_platform(self):
+        for arch, platform in (("x86_64", "linux/amd64"), ("aarch64", "linux/arm64"), ("riscv64", None)):
+            with mock.patch.object(build, "run", return_value=mock.Mock(stdout=arch.encode())):
+                self.assertEqual(build.native_platform(), platform)
+
+
+if __name__ == "__main__":
+    unittest.main()

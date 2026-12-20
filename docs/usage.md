@@ -118,8 +118,10 @@ CI's images aren't always there. `up` tells you why:
 Then it offers to build the images on your machine:
 
 ```
-Build the images locally instead? It takes about 30 to 45 minutes. [y/N]
+Build the images locally instead? It takes about 30 to 45 minutes the first time, a few minutes after that. [y/N]
 ```
+
+The first build downloads Maven's dependencies into `~/.cache/gh-dataverse-pr`; later builds reuse them. When CI compiled the PR (it does for PRs from forks too), the build uses CI's classes instead of compiling, and when another stack here has a base image built from the same files, it reuses that.
 
 Answer `y` to build. Anything else stops.
 
@@ -135,7 +137,7 @@ A local build also needs:
 
 `up` checks these before it asks. It warns you if nobody has approved the PR's CI yet: a build runs the PR's code on your machine.
 
-The build log is at `~/.local/state/gh-dataverse-pr/pr-12345/build.log`. Everything the build creates, including its Maven repository, stays out of `~/.m2` and `~/.docker`, and `down` removes it.
+The build log is at `~/.local/state/gh-dataverse-pr/pr-12345/build.log`. Everything the build creates stays out of `~/.m2` and `~/.docker`. `delete` removes it all except the Maven cache, which `gh dataverse-pr cache` shows and `gh dataverse-pr cache --clear` removes.
 
 ### Without the prompt
 
