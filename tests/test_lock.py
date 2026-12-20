@@ -224,6 +224,17 @@ class OtherStacksTest(StateDirTest):
         self.assertEqual(cm.exception.code, "stack_exists")
         self.assertIn("delete 1", cm.exception.hint)
 
+    def test_a_stopped_stack_is_not_up_when_another_answers_on_its_url(self):
+        # develop was stopped with down; the next stack runs on the same ports and answers there
+        stack.State(repo="r", pr="develop", ready=True, url="http://localhost:8080", stopped=True).save()
+        stack.State(repo="r", pr=2, ready=True, url="http://localhost:8080").save()
+        with mock.patch.object(stack, "api_version", return_value="6.13"), \
+                mock.patch.object(stack, "run", return_value=mock.Mock(stdout=b"")):
+            health = {d["target"]: d["health"] for d in stack.status_data()}
+            self.assertFalse(stack.is_up(stack.State.load("develop")))
+            self.assertTrue(stack.is_up(stack.State.load(2)))
+        self.assertEqual(health, {"develop": "stopped", 2: "up"})
+
     def test_a_finished_build_doesnt_block(self):
         stack.State(repo="r", pr=2, source="local", commit="abc").save()
         stack._check_no_other_build(1, local=True)
