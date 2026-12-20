@@ -29,10 +29,22 @@ class BaseReuseTest(unittest.TestCase):
     WANTED = "gdcc/base:6.14-noble-p7.2026.9-j21"
     MINE = {"modules/container-base/pom.xml": "a1", "modules/container-base/src/Dockerfile": "b2"}
 
-    def reuse(self, candidates, theirs):
+    FRESH = ["sha256:os", "sha256:jre"]
+
+    def reuse(self, candidates, theirs, layers=("sha256:os", "sha256:jre", "sha256:payara"), fresh=FRESH):
         with mock.patch.object(build, "local_tree", return_value=self.MINE), \
+                mock.patch.object(build, "image_layers", return_value=list(layers)), \
+                mock.patch.object(build, "detail"), \
                 mock.patch.object(github, "tree", return_value={p: {"sha": s} for p, s in theirs.items()}):
-            return build.reusable_base("r", Path("/src"), self.WANTED, candidates)
+            return build.reusable_base("r", Path("/src"), self.WANTED, candidates, fresh)
+
+    def test_a_base_on_an_older_upstream_image_is_stale(self):
+        c = build.BaseCandidate("dvpr-develop/" + self.WANTED, "abc")
+        self.assertIsNone(self.reuse([c], self.MINE, layers=("sha256:os", "sha256:OLDjre", "sha256:payara")))
+
+    def test_unknown_freshness_is_stale(self):
+        c = build.BaseCandidate("dvpr-develop/" + self.WANTED, "abc")
+        self.assertIsNone(self.reuse([c], self.MINE, fresh=None))
 
     def test_same_tag_and_files_is_reused(self):
         c = build.BaseCandidate("dvpr-develop/" + self.WANTED, "abc")
@@ -121,10 +133,38 @@ class CacheTest(unittest.TestCase):
             self.assertFalse((m2 / "io/gdcc/dataverse-spi").exists())
             self.assertFalse((m2 / "edu/harvard/iq/dataverse").exists())
 
+    def test_maven_always_rechecks_snapshots(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(build, "step"), \
+                mock.patch.object(build, "ok"), mock.patch("subprocess.Popen") as popen:
+            popen.return_value.wait.return_value = 0
+            build.maven(Path(tmp), Path(tmp) / "m2", Path(tmp) / "log", "x", "package")
+        self.assertIn("-U", popen.call_args.args[0])
+
     def test_native_platform(self):
         for arch, platform in (("x86_64", "linux/amd64"), ("aarch64", "linux/arm64"), ("riscv64", None)):
             with mock.patch.object(build, "run", return_value=mock.Mock(stdout=arch.encode())):
                 self.assertEqual(build.native_platform(), platform)
+
+
+
+class FreshClassesTest(unittest.TestCase):
+    JAVA = github.JavaBuild(run_id=1, run_url="u", commit="14df1518cc1caac98fed05814bea79ce030ac2ae")
+
+    def fresh(self, current):
+        from dataverse_pr import stack
+        with mock.patch.object(github, "find_java_build", return_value=self.JAVA), \
+                mock.patch.object(github, "current_commit", return_value=current), \
+                mock.patch.object(stack, "detail"):
+            return stack.fresh_java_build(mock.Mock())
+
+    def test_classes_of_todays_commit_are_used(self):
+        self.assertEqual(self.fresh(self.JAVA.commit), self.JAVA)
+
+    def test_classes_of_an_older_merge_are_stale(self):
+        self.assertIsNone(self.fresh("7265744232d6b382aeb6af81004e817f30bb01ba"))
+
+    def test_a_pr_with_conflicts_has_no_merge_to_match(self):
+        self.assertIsNone(self.fresh(None))
 
 
 if __name__ == "__main__":

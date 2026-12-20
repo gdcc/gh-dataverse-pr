@@ -214,6 +214,14 @@ def find_java_build(pr: Source) -> JavaBuild | None:
     return None
 
 
+def current_commit(pr: Source) -> str | None:
+    """What a build would build now: a PR's test merge commit as GitHub has it today (None while it has
+    conflicts), or a branch's head."""
+    if isinstance(pr, PullRequest):
+        return api(f"repos/{pr.repo}/pulls/{pr.number}").get("merge_commit_sha")
+    return pr.head_sha
+
+
 def download_java(repo: str, java: JavaBuild, dest: Path) -> None:
     run(["gh", "run", "download", str(java.run_id), "-R", repo, "-n", JAVA_ARTIFACT, "-D", str(dest)])
 

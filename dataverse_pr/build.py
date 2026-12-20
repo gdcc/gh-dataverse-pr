@@ -177,7 +177,9 @@ def fetch_source(repo: str, number: Key, dest: Path) -> tuple[str, str]:
 def maven(src: Path, m2: Path, log: Path, description: str, *args: str) -> None:
     """Run Maven with its repository in the working directory, output to the log, a line every few minutes."""
     step(description)
-    cmd = ["mvn", "-B", f"-Dmaven.repo.local={m2}", *args]
+    # -U: the cache is kept between builds, so check every SNAPSHOT against its remote rather than
+    # use one up to a day old
+    cmd = ["mvn", "-B", "-U", f"-Dmaven.repo.local={m2}", *args]
     config_home = m2.parent / "config"
     config_home.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, XDG_CONFIG_HOME=str(config_home))
@@ -221,20 +223,49 @@ def build_compose_images(src: Path, built: set[str], log: Path) -> list[str]:
     return extra
 
 
-def expected_base_image(src: Path, m2: Path, log: Path) -> str | None:
-    """The base image name this commit's poms ask for (gdcc/base:<tag>), as Maven resolves it."""
+def evaluate(src: Path, m2: Path, log: Path, expression: str, pom: str | None = None) -> str | None:
+    """A property as Maven resolves it for this commit with the ct profile, or None."""
     config_home = m2.parent / "config"
     config_home.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(["mvn", "-B", "-q", f"-Dmaven.repo.local={m2}", "-Pct", "help:evaluate",
-                           "-Dexpression=base.image", "-DforceStdout"], cwd=src, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, env=dict(os.environ, XDG_CONFIG_HOME=str(config_home)))
+    cmd = ["mvn", "-B", "-q", f"-Dmaven.repo.local={m2}", "-Pct", "help:evaluate",
+           f"-Dexpression={expression}", "-DforceStdout"] + (["-f", pom] if pom else [])
+    proc = subprocess.run(cmd, cwd=src, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          env=dict(os.environ, XDG_CONFIG_HOME=str(config_home)))
     text = proc.stdout.decode(errors="replace").strip().splitlines()
-    name = text[-1].strip() if text else ""
-    if proc.returncode != 0 or not name.startswith("gdcc/base:") or "${" in name:
+    value = text[-1].strip() if text else ""
+    if proc.returncode != 0 or not value or "${" in value or " " in value:
         with log.open("ab") as out:
-            out.write(b"\n$ mvn help:evaluate -Dexpression=base.image\n" + proc.stdout)
+            out.write(f"\n$ {' '.join(cmd)}\n".encode() + proc.stdout)
         return None
-    return name
+    return value
+
+
+def expected_base_image(src: Path, m2: Path, log: Path) -> str | None:
+    """The base image name this commit's poms ask for (gdcc/base:<tag>)."""
+    name = evaluate(src, m2, log, "base.image")
+    return name if name and name.startswith("gdcc/base:") else None
+
+
+def upstream_layers(image: str, platform: str) -> list[str] | None:
+    """The layers (diff IDs) the registry serves for image on platform right now, or None."""
+    with buildx_cmd() as (docker, env):
+        proc = run(docker + ["buildx", "imagetools", "inspect", "--format", "{{json .Image}}", image],
+                   check=False, env=env)
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    config = data.get(platform) if platform in data else data
+    layers = (config or {}).get("rootfs", {}).get("diff_ids")
+    return layers or None
+
+
+def image_layers(image: str) -> list[str]:
+    proc = run(["docker", "image", "inspect", "--format", "{{json .RootFS.Layers}}", image], check=False)
+    try:
+        return json.loads(proc.stdout) or []
+    except ValueError:
+        return []
 
 
 def tree_under(entries: dict[str, str], prefix: str) -> dict[str, str]:
@@ -257,9 +288,14 @@ class BaseCandidate:
     commit: str  # the commit it was built from
 
 
-def reusable_base(repo: str, src: Path, wanted: str, candidates: list[BaseCandidate]) -> BaseCandidate | None:
-    """A base image on this machine built from the same inputs this commit would build it from: the same
-    tag, and the same files in modules/container-base."""
+def reusable_base(repo: str, src: Path, wanted: str, candidates: list[BaseCandidate],
+                  fresh_layers: list[str] | None) -> BaseCandidate | None:
+    """A base image on this machine built from the same inputs this commit would build it from today:
+    the same tag, the same files in modules/container-base, and on top of the image its Dockerfile
+    starts FROM as the registry serves it now (fresh_layers). A base image built on an older
+    eclipse-temurin is stale: so is one whose freshness can't be told (fresh_layers None)."""
+    if not fresh_layers:
+        return None
     tag = wanted.split(":", 1)[1]
     mine = local_tree(src, "modules/container-base")
     if not mine:
@@ -271,8 +307,12 @@ def reusable_base(repo: str, src: Path, wanted: str, candidates: list[BaseCandid
             theirs = {p: e["sha"] for p, e in github.tree(repo, c.commit).items()}
         except DvprError:
             continue
-        if tree_under(theirs, "modules/container-base/") == mine:
-            return c
+        if tree_under(theirs, "modules/container-base/") != mine:
+            continue
+        if image_layers(c.image)[:len(fresh_layers)] != fresh_layers:
+            detail(f"Not reusing {c.image}: it's built on an older {c.image.split('/')[0]} upstream image")
+            continue
+        return c
     return None
 
 
@@ -318,13 +358,17 @@ def build(repo: str, number: Key, workdir: Path, before: DockerSnapshot, *,
         # Built from this commit rather than pulled, as CI does: a PR may change modules/container-base.
         # Reused only when another stack's base came from identical inputs.
         wanted = expected_base_image(src, m2, log)
-        found = reusable_base(repo, src, wanted, base_candidates or []) if wanted else None
+        found = None
+        platform = native_platform()
+        if wanted and base_candidates and platform:
+            java_image = evaluate(src, m2, log, "java.image", "modules/container-base/pom.xml")
+            fresh = upstream_layers(java_image, platform) if java_image else None
+            found = reusable_base(repo, src, wanted, base_candidates, fresh)
         if found:
             run(["docker", "tag", found.image, wanted])
             ok(f"Base image: reusing {found.image}, built from the same modules/container-base")
             reused.append(f"base image from {found.image}")
         else:
-            platform = native_platform()
             args = ["-Pct", "clean", "package", "-f", "modules/container-base/pom.xml"]
             if platform:
                 args.append(f"-Ddocker.platforms={platform}")

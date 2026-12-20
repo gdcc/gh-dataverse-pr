@@ -63,6 +63,12 @@ The build follows CI's Build Containers job: build the base image, then `mvn -Pc
 
 `status --json` lists what a build reused under `images.reused`.
 
+None of these may make a build older than building everything fresh would:
+
+- CI's classes are used only if the commit CI compiled is the one a build would build today: a PR's current test merge commit on GitHub, or a branch's head. When the base branch has moved since CI ran, they're stale, and everything is compiled from today's merge commit.
+- A base image is reused only if its bottom layers are the ones the registry serves today for the image its Dockerfile starts `FROM` (`eclipse-temurin`), on this platform. One built on an older upstream image is stale, and so is one whose freshness can't be checked: then it's built.
+- Maven runs with `-U`, so the cache never hands it a SNAPSHOT older than the remote's.
+
 To leave no trace:
 
 - Maven's downloads are kept between builds in the tool's own cache, `~/.cache/gh-dataverse-pr/m2` (`$XDG_CACHE_HOME`), never `~/.m2`. `gh dataverse-pr cache` shows its size and `--clear` removes it. A PR's own modules (`io/gdcc/dataverse-*`, `edu/harvard/iq/dataverse*`) are removed from it before and after each build, so no build picks up another PR's. One build runs at a time, so two never share it.

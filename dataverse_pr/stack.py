@@ -309,12 +309,12 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
     if ci_build:
         ref, image_map = _images_from_artifact(state, ci_build, src)
     else:
-        java = github.find_java_build(pr)
+        java = fresh_java_build(pr)
         if java:
-            ok(f"CI compiled {java.commit[:8]}: building from its classes, as CI's image build does")
+            ok(f"CI compiled {java.commit[:8]}, today's commit: building from its classes, as CI's image build does")
             detail(java.run_url)
         else:
-            detail("No compiled classes from CI to reuse: compiling here")
+            detail("No current compiled classes from CI to reuse: compiling here")
         ref, image_map = _images_from_build(state, src, java)
     _run_stack(state, ref, image_map, src)
     return state
@@ -380,6 +380,20 @@ def _images_from_artifact(state: State, ci_build: github.Build, src: Path) -> tu
     _extract_war(art / "target-dataverse.tar.zst", src / compose.WAR_DIR)
     shutil.rmtree(art, ignore_errors=True)
     return ref, image_map
+
+
+def fresh_java_build(pr: github.Source) -> github.JavaBuild | None:
+    """CI's compiled classes, only if they were compiled from the commit a build would build today. When
+    the base branch has moved since CI ran, they're stale: everything is compiled here instead."""
+    java = github.find_java_build(pr)
+    if not java:
+        return None
+    current = github.current_commit(pr)
+    if java.commit != current:
+        detail(f"CI compiled {java.commit[:8]}, but the commit to build is now "
+               f"{current[:8] if current else 'its head (merge conflicts)'}: compiling that here instead")
+        return None
+    return java
 
 
 def _base_candidates(pr: Key) -> list[build.BaseCandidate]:
