@@ -88,6 +88,8 @@ class State:
     # The `up` process building this stack's images, while it does: a build whose process is gone
     # (failed or interrupted) doesn't hold up the next one
     build_pid: int = 0
+    # The `up` process starting this stack: while it's alive and the stack isn't ready, it's starting
+    up_pid: int = 0
     # Where CI's settings came from when the built commit has no start-dataverse-stack action:
     # the base branch, which the person agreed to. Empty when they came from the commit itself.
     settings_from: str = ""
@@ -217,17 +219,21 @@ def _check_no_other_build(number: Key, *, local: bool) -> None:
                         hint="Wait for it to finish, then run up again.", code="other_build_running")
 
 
-def is_building(state: State) -> bool:
-    """A local build still running: its `up` process is alive and hasn't finished the images."""
-    if state.source != "local" or state.commit or not state.build_pid:
+def _alive(pid: int) -> bool:
+    if not pid:
         return False
     try:
-        os.kill(state.build_pid, 0)
+        os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
     return True
+
+
+def is_building(state: State) -> bool:
+    """A local build still running: its `up` process is alive and hasn't finished the images."""
+    return state.source == "local" and not state.commit and _alive(state.build_pid)
 
 
 ONE_AT_A_TIME = ("Dataverse's test suites and its sign-on reach Keycloak at localhost:8090 and LocalStack at "
@@ -236,8 +242,11 @@ ONE_AT_A_TIME = ("Dataverse's test suites and its sign-on reach Keycloak at loca
 
 
 def running_others(number: Key) -> list[State]:
-    """The other stacks that are running or starting: everything but stopped ones."""
-    return [s for s in all_states() if s.pr != number and not s.stopped and s.ports]
+    """The other stacks that are running (finished starting, not stopped), or starting: their `up` is
+    still alive. One whose `up` died before it finished is a leftover, not a running stack: it doesn't
+    block, and the port check still sees any of its containers that hold a standard port."""
+    return [s for s in all_states() if s.pr != number and not s.stopped and s.ports
+            and (s.ready or _alive(s.up_pid))]
 
 
 def _check_alone(number: Key, beside: bool) -> None:
@@ -273,9 +282,13 @@ def _claim_ports(state: State, ports: list[tuple[str, int, str, int]]) -> None:
         _check_alone(state.pr, False)
         busy = [f"{port} for {svc} (held by {doctor.holder(port)})" for svc, port, ip, _ in ports if in_use(port, ip)]
         if busy:
+            leftovers = [s.pr for s in all_states() if s.pr != state.pr and not s.ready and not _alive(s.up_pid)]
+            hint = ("An interrupted up left a stack: remove it with "
+                    + "; ".join(f"gh dataverse-pr delete {t}" for t in leftovers) + "." if leftovers else
+                    "Free them (gh dataverse-pr doctor says by what).")
             raise DvprError("The standard ports are in use: " + ", ".join(busy),
-                            hint="Free them (gh dataverse-pr doctor says by what). In an emergency, --beside "
-                                 "starts this stack on other ports.", code="ports_busy")
+                            hint=hint + " In an emergency, --beside starts this stack on other ports.",
+                            code="ports_busy")
         state.port_offset = 0
         state.ports = sorted({port for _, port, _, _ in ports})
         state.save()
@@ -413,7 +426,7 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
         state = State(repo=repo, pr=number, title=pr.title, project=project_name(number),
                       source="ci" if ci_build else "local", run_url=ci_build.run_url if ci_build else "",
                       base_ref=pr.base_ref, base_settings_ok=base_settings_ok or base_settings,
-                      newer_commit=newer, beside=beside)
+                      newer_commit=newer, beside=beside, up_pid=os.getpid())
         _check_isolated(state)
         _claim_ports(state, head_ports)
     if state.port_offset:

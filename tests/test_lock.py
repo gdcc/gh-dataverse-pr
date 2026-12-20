@@ -94,7 +94,7 @@ class ClaimTest(StateDirTest):
         self.assertEqual(state.ports, [18080])
 
     def test_without_beside_another_running_stack_is_refused(self):
-        stack.State(repo="r", pr=2, ports=[41080]).save()
+        stack.State(repo="r", pr=2, ports=[41080], ready=True).save()
         with mock.patch("dataverse_pr.stack.port_in_use", return_value=False):
             with self.assertRaises(DvprError) as cm:
                 stack._claim_ports(stack.State(repo="r", pr=1), self.PORTS)
@@ -109,6 +109,30 @@ class ClaimTest(StateDirTest):
             with self.assertRaises(DvprError) as cm:
                 stack._claim_ports(stack.State(repo="r", pr=1), self.PORTS)
         self.assertEqual(cm.exception.code, "ports_busy")
+
+    def test_a_start_whose_up_died_doesnt_count_but_a_live_one_does(self):
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        stack.State(repo="r", pr=2, ports=[41080, 41983], up_pid=dead.pid).save()
+        self.assertEqual(stack.running_others(1), [])
+        with mock.patch("dataverse_pr.stack.port_in_use", return_value=False):
+            state = stack.State(repo="r", pr=1)
+            stack._claim_ports(state, self.PORTS)
+        self.assertEqual(state.ports, [41080, 41983])
+        stack.State(repo="r", pr=3, ports=[51080], up_pid=os.getpid()).save()  # still starting
+        stack.State(repo="r", pr=4, ports=[61080], ready=True).save()  # running
+        self.assertEqual(sorted(s.pr for s in stack.running_others(1)), [3, 4])
+
+    def test_a_dead_starts_containers_on_a_standard_port_name_the_way_out(self):
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        stack.State(repo="r", pr=2, ports=[41080], up_pid=dead.pid).save()
+        with mock.patch("dataverse_pr.stack.port_in_use", side_effect=lambda port, ip: port == 41080), \
+                mock.patch("dataverse_pr.doctor.holder", return_value="docker"):
+            with self.assertRaises(DvprError) as cm:
+                stack._claim_ports(stack.State(repo="r", pr=1), self.PORTS)
+        self.assertEqual(cm.exception.code, "ports_busy")
+        self.assertIn("gh dataverse-pr delete 2", cm.exception.hint)
 
     def test_a_stopped_stack_doesnt_count(self):
         stack.State(repo="r", pr=2, ports=[41080, 41983], stopped=True).save()
@@ -157,11 +181,13 @@ class ClaimTest(StateDirTest):
             from dataverse_pr import lock, stack
             from dataverse_pr.util import DvprError
             sys.stdin.readline()  # start together
+            import os, time
             try:
                 with lock.held(stack.state_root()):
-                    state = stack.State(repo="r", pr=int(sys.argv[1]))
+                    state = stack.State(repo="r", pr=int(sys.argv[1]), up_pid=os.getpid())
                     stack._claim_ports(state, {self.PORTS!r})
-                print(state.ports)
+                print(state.ports, flush=True)
+                time.sleep(2)  # an up stays alive while it downloads
             except DvprError as e:
                 print(e.code)
         """)
