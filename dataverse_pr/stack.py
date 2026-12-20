@@ -236,8 +236,9 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
         _claim_ports(state, head_ports)
     if state.port_offset:
         others = ", ".join(label(s.pr) for s in all_states() if s.pr != number) or "another program"
-        detail(f"Ports {', '.join(map(str, [p[1] for p in head_ports]))} are taken ({others}): "
-               f"this stack's are {state.port_offset} higher")
+        app = next((p[1] for p in head_ports if p[3] == APP_PORT), APP_PORT)
+        detail(f"Its usual ports are taken ({others}): every port moves {state.port_offset} up, "
+               f"Dataverse to {app + state.port_offset}")
     src = state.workdir / "src"
 
     if ci_build:
