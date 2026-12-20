@@ -36,11 +36,36 @@ JSON_HELP = ("print one JSON object on stdout for programs (docs/contract.md); "
              "never asks questions; the usual messages go to stderr")
 
 
+# What a person, or a program reading --help, needs to know before using the commands. Keep it true:
+# tools that drive this one read it instead of keeping their own notes.
+EPILOG = """\
+how it behaves:
+  several stacks    run at once, such as develop beside a PR. The first gets the compose
+                    file's ports (Dataverse on 8080); each other one gets every port 10000
+                    higher (18080...). up and status print each stack's URL: use that, not 8080.
+  down              stops a stack and keeps its data, images and URL; up starts it again in
+                    about a minute, without downloading or building.
+  delete            removes the stack, its data and its images. Locally built images take
+                    30 to 45 minutes to build again; CI's can be downloaded for 7 days. It lists
+                    what goes and asks first; --yes doesn't ask (and --json needs it).
+  no CI images      (PRs from forks, expired artifacts): up --auto-approve builds them locally
+                    from GitHub's merge commit (the PR's head if it has conflicts). One local
+                    build runs at a time; a CI download beside it is fine.
+  fresh database    every stack starts empty, bootstrapped with CI's settings.
+  --json            one JSON object on stdout, for programs. `gh dataverse-pr contract` prints
+                    the contract number; docs/contract.md in this tool's repository is the spec.
+
+each command's own options: gh dataverse-pr <command> --help
+"""
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gh dataverse-pr",
         description="Start a Dataverse pull request's Docker images, the ones its CI built and tested, "
                     "on this machine. Stop them with down; remove every trace of them with delete.",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--repo", default=github.DEFAULT_REPO, help="repository (default: %(default)s)")
     sub = parser.add_subparsers(dest="command", metavar="command")
