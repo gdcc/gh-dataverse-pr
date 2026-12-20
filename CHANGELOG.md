@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/gdcc/gh-dataverse-pr/compare/v0.3.1...v0.3.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* say delete, not down, removes images another stack keeps ([#12](https://github.com/gdcc/gh-dataverse-pr/issues/12)) ([8ef2d7a](https://github.com/gdcc/gh-dataverse-pr/commit/8ef2d7aefc9a2e6bd73c48ccf01ec1c833b78b40))
+
 ## [0.3.1](https://github.com/gdcc/gh-dataverse-pr/compare/v0.3.0...v0.3.1) (2026-12-20)
 
 
