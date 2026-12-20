@@ -310,8 +310,16 @@ class Declined(DvprError):
     """CI has no images and the person (or a program, by not passing --auto-approve) declined a local build."""
 
 
+def own_version(state: State) -> str | None:
+    """The Dataverse version at the stack's URL, if that answer can be this stack's. A stack stopped with
+    `down` has no running Dataverse: when its URL answers, another stack on the same ports is answering."""
+    if state.stopped or not state.url:
+        return None
+    return api_version(state.url)
+
+
 def is_up(state: State | None) -> bool:
-    return bool(state and state.ready and state.url and api_version(state.url))
+    return bool(state and state.ready and own_version(state))
 
 
 def _settings_question(label_: str, commit: str, base_ref: str) -> str:
@@ -900,7 +908,7 @@ def _restore_tags(state: State) -> None:
 
 def describe(state: State) -> dict:
     """A stack as the contract shows it (docs/contract.md)."""
-    version = api_version(state.url) if state.url else None
+    version = own_version(state)
     containers = {}
     if state.compose_json.exists():
         for line in run(compose.compose_cmd(state.project, state.compose_json, "ps", "-a", "--format", "json"),
@@ -955,7 +963,7 @@ def status() -> None:
         say("No stacks.")
         return
     for state in states:
-        version = api_version(state.url) if state.url else None
+        version = own_version(state)
         if version:
             health = paint(f"up, Dataverse {version}", GREEN)
         elif state.stopped:
