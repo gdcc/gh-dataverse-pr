@@ -90,7 +90,7 @@ def needed_files(config: dict, src_dir: Path, artifact_images: set[str]) -> list
     return sorted(paths)
 
 
-def rewrite(config: dict, *, src_dir: Path, image_map: dict[str, str]) -> dict:
+def rewrite(config: dict, *, src_dir: Path, image_map: dict[str, str], allow_builds: bool = False) -> dict:
     """Make the rendered config this tool's own. image_map: normalized artifact image -> per-PR tag."""
     volumes: dict[str, dict] = {}
     for name, svc in config["services"].items():
@@ -101,7 +101,7 @@ def rewrite(config: dict, *, src_dir: Path, image_map: dict[str, str]) -> dict:
             svc["image"] = image_map[image]
             svc["pull_policy"] = "never"
             svc.pop("build", None)
-        elif svc.get("build"):
+        elif svc.get("build") and not allow_builds:
             raise DvprError(f'Service "{name}" builds image {image}, which isn\'t in the PR\'s artifact.',
                             hint="This tool only runs images that CI built; it doesn't build any itself.")
 
@@ -146,7 +146,25 @@ def published_ports(config: dict) -> list[tuple[str, int, str, int]]:
     return found
 
 
-_LOCALHOST_PORT = re.compile(r"(?<![\w.-])localhost:(\d+)\b")
+_LOCALHOST_PORT = re.compile(r"(?<![\w.-])(localhost|127\.0\.0\.1):(\d+)\b")
+
+
+def published_host_ports(config: dict) -> set[int]:
+    return {int(p["published"]) for svc in config["services"].values()
+            for p in svc.get("ports") or [] if p.get("published")}
+
+
+def move_urls(text: str, published: set[int], offset: int) -> str:
+    """localhost:<port> and 127.0.0.1:<port> moved by offset, for each published port."""
+    def move(m):
+        port = int(m.group(2))
+        return f"{m.group(1)}:{port + offset}" if port in published else m.group(0)
+    return _LOCALHOST_PORT.sub(move, text)
+
+
+def find_urls(text: str, ports: set[int]) -> list[str]:
+    """localhost:<port> and 127.0.0.1:<port> in text, for these ports."""
+    return [m.group(0) for m in _LOCALHOST_PORT.finditer(text) if int(m.group(2)) in ports]
 
 
 def shift_ports(config: dict, offset: int) -> dict:
@@ -155,15 +173,13 @@ def shift_ports(config: dict, offset: int) -> dict:
     Some services tell browsers where to find them, as http://localhost:<published port> in an
     environment variable or the command (Keycloak's KC_HOSTNAME, the previewers' PREVIEWERS_PROVIDER_URL).
     Those move with the ports. Names such as s3.localhost:4566 don't: containers use them too, at the
-    container's own port."""
+    container's own port. isolation.stray_urls() finds what's left."""
     if not offset:
         return config
-    published = {int(p["published"]) for svc in config["services"].values()
-                 for p in svc.get("ports") or [] if p.get("published")}
+    published = published_host_ports(config)
 
     def move(text: str) -> str:
-        return _LOCALHOST_PORT.sub(
-            lambda m: f"localhost:{int(m.group(1)) + offset}" if int(m.group(1)) in published else m.group(0), text)
+        return move_urls(text, published, offset)
 
     for svc in config["services"].values():
         for port in svc.get("ports") or []:

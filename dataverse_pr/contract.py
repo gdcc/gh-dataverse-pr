@@ -30,6 +30,7 @@ REASONS = {
     "not_found": "No such pull request or branch.",
     "leftover_stack": "This target has a stack left over from a run that didn't finish.",
     "other_stack_up": "No longer returned: several stacks run side by side.",
+    "not_isolated": "A compose file shares part of the machine with other stacks, so its stack runs alone.",
     "other_build_running": "Another target is building its images on this machine; one build runs at a time.",
     "ports_busy": "A port the stack needs is taken.",
     "docker_unavailable": "Docker or Docker Compose can't be used.",

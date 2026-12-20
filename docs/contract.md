@@ -60,7 +60,8 @@ once with `"already_up": true`.
   "admin": {"user": "dataverseAdmin", "password": "admin1"},
   "app_service": "dev_dataverse",
   "containers": {"dev_dataverse": "dvpr-13017-dev_dataverse-1", "dev_postgres": "dvpr-13017-dev_postgres-1"},
-  "project": "dvpr-13017"
+  "project": "dvpr-13017",
+  "isolation": {"port_offset": 0, "shared": [], "stray_urls": []}
 }
 ```
 
@@ -79,6 +80,9 @@ once with `"already_up": true`.
 | `app_service` | The Compose service that runs Dataverse. |
 | `containers` | Compose service name to container name, for `docker logs` and `docker exec`. |
 | `project` | The Compose project name; every container, volume and network carries its label. |
+| `isolation.port_offset` | How far this stack's ports are from the compose file's: 0 for the first stack, 10000 for the next... |
+| `isolation.shared` | What the compose file shares with any other stack (an external network or volume, the host's network, a writable mount from the machine, the Docker socket). Not empty: the stack runs alone. |
+| `isolation.stray_urls` | On a moved stack, `localhost` URLs still at the usual ports, which lead a browser to another stack: where, and the URL. |
 
 ### Failure
 
@@ -106,6 +110,7 @@ once with `"already_up": true`.
 | `not_found` | No such PR or branch. | Fix the target. |
 | `leftover_stack` | This target has a stack left from a run that didn't finish. | `--replace`, or `down` then `up`. |
 | `other_stack_up` | No longer returned: several stacks run side by side. | - |
+| `not_isolated` | A compose file shares part of the machine with other stacks (`message` says what), so its stack runs alone. | `down` the other stacks, or wait. |
 | `other_build_running` | Another target is building its images locally; one build runs at a time. | Wait for it, then retry. |
 | `ports_busy` | No free set of ports: every step up (8080, 18080, ...) is taken. | `down` another stack, or free a port (`message` says which and by what). |
 | `docker_unavailable` | Docker or Docker Compose can't be used. | Fix the machine. |

@@ -41,6 +41,14 @@ Under a short lock (`$XDG_STATE_HOME/gh-dataverse-pr/.lock`), it writes them int
 
 Several stacks run side by side, so a taken port doesn't stop `up`. The first stack gets the compose file's ports. If any of them is claimed by another stack or held by another program, every port moves up by the same step, 10000, then 20000, while they stay valid port numbers (`dataverse_pr/ports.py`). The state records the step, and the second claim keeps it, so a stack's URL doesn't change. The compose file is rewritten to publish the moved ports, and `http://localhost:<port>` URLs in services' environment and command move with them: those are addresses for the browser (Keycloak's hostname, the previewers). Other names, such as `s3.localhost:4566`, stay: containers use them too, at the container's own port.
 
+## Keeping stacks apart
+
+The compose file can change any day, so `up` checks every time it reads one (`dataverse_pr/isolation.py`). Compose scopes containers, networks and volumes to the project (dvpr-<N>); a network or volume given a `name:` of its own is renamed back into it. What can't be kept apart (an `external` network or volume, `network_mode: host` or `container:...`, a writable bind mount from outside the stack's directory, the Docker socket) is recorded in the state as `shared`, and such a stack only runs alone: `up` refuses, with `not_isolated`, to start it beside another or another beside it.
+
+On a moved stack, `up` also looks for `localhost` URLs still at the usual ports, in the compose file, CI's settings and the files the stack mounts, and warns: a browser following one would end up on another stack. CI's settings get the same rewrite as the compose file first. `status --json` lists what it found under `isolation`.
+
+The daily [drift check](../.github/workflows/drift-check.yml) runs `python3 -m dataverse_pr.isolation` on IQSS/dataverse develop's compose file, so a change that would break this shows up there first.
+
 ## Image names when stacks run together
 
 `docker load` would put the artifact's images under their usual names, gdcc/dataverse:unstable and so on, and a local build of another PR produces images under the same names. So `up` renames the images inside the archive as it streams it to `docker load` (`manifest.json`, `repositories`, and the containerd name in `index.json`): they arrive as dvpr-<N>/gdcc/... and the gdcc/* names are never touched. A local build can't do that, as Maven names its images, so only one local build runs at a time. What a build leaves in Docker is found by comparing before and after; images another stack runs are left out of that, and a public image two stacks share is removed by the `down` of the last one using it.

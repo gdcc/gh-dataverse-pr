@@ -22,7 +22,7 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import build, ci_settings, compose, contract, doctor, github, images, lock, ports as portmap
+from . import build, ci_settings, compose, contract, doctor, github, images, isolation, lock, ports as portmap
 from .doctor import port_in_use
 from .util import GREEN, ORANGE, RED, DvprError, Key, ask, detail, label, ok, paint, run, say, slug, step, warn
 
@@ -58,6 +58,10 @@ class State:
     ports: list[int] = field(default_factory=list)
     # How far this stack's ports are moved from the compose file's, to run beside other stacks
     port_offset: int = 0
+    # What this stack's compose file shares with other stacks (isolation.shared): it then runs alone
+    shared: list[str] = field(default_factory=list)
+    # localhost URLs left at the usual ports after they moved (isolation.stray_urls)
+    stray_urls: list[str] = field(default_factory=list)
     # "ci": images from the PR's CI artifact; "local": built on this machine
     source: str = "ci"
     build_label: str = ""
@@ -140,6 +144,24 @@ def _check_no_leftover(number: Key) -> None:
     if State.load(number):
         raise DvprError(f"{label(number)} has a stack left over from an earlier run that didn't finish.",
                         hint=f"Remove it with: gh dataverse-pr down {number}", code="leftover_stack")
+
+
+def _check_isolated(state: State) -> None:
+    """A stack whose compose file shares something with other stacks (isolation.py) runs alone.
+    Call under the lock when claiming."""
+    others = [s for s in all_states() if s.pr != state.pr]
+    if not others:
+        return
+    sharing = next((s for s in others if s.shared), None)
+    if sharing:
+        raise DvprError(f"{label(sharing.pr)}'s stack shares part of this machine with any other stack: "
+                        + "; ".join(sharing.shared) + ".",
+                        hint=f"Run it alone: gh dataverse-pr down {sharing.pr} first.", code="not_isolated")
+    if state.shared:
+        raise DvprError(f"{label(state.pr)}'s compose file shares part of this machine with other stacks: "
+                        + "; ".join(state.shared) + ".",
+                        hint="It can only run alone: take the other stacks down first ("
+                             + ", ".join(str(s.pr) for s in others) + ").", code="not_isolated")
 
 
 def _check_no_other_build(number: Key, *, local: bool) -> None:
@@ -233,6 +255,7 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
         _check_no_other_build(number, local=not ci_build)
         state = State(repo=repo, pr=number, title=pr.title, project=project_name(number),
                       source="ci" if ci_build else "local", run_url=ci_build.run_url if ci_build else "")
+        _check_isolated(state)
         _claim_ports(state, head_ports)
     if state.port_offset:
         others = ", ".join(label(s.pr) for s in all_states() if s.pr != number) or "another program"
@@ -364,6 +387,8 @@ def _run_stack(state: State, ref: str, image_map: dict[str, str], src: Path) -> 
     for path in compose.needed_files(config, src, set(image_map)):
         github.fetch(repo, ref, path, src)
     config = compose.rewrite(compose.render(src, state.project), src_dir=src, image_map=image_map)
+    state.shared = isolation.shared(config, src, state.project)
+    state.save()
 
     app_image = image_map.get("gdcc/dataverse:unstable") or next(
         (v for k, v in image_map.items() if k.startswith("gdcc/dataverse:")), "")
@@ -375,8 +400,19 @@ def _run_stack(state: State, ref: str, image_map: dict[str, str], src: Path) -> 
         raise DvprError(f'The compose file doesn\'t publish port {APP_PORT} of service "{state.app_service}".')
 
     with lock.held(state_root()):
+        _check_isolated(state)
         _claim_ports(state, ports)
+    if state.shared:
+        warn("This stack shares part of this machine with any other stack, so no other can start beside it: "
+             + "; ".join(state.shared))
+    usual = compose.published_host_ports(config)
     config = compose.shift_ports(config, state.port_offset)
+    if state.port_offset:
+        settings.admin_settings = {k: compose.move_urls(v, usual, state.port_offset)
+                                   for k, v in settings.admin_settings.items()}
+        state.stray_urls = isolation.stray_urls(config, src, usual, settings.admin_settings)
+        for stray in state.stray_urls:
+            warn(f"Still at the usual port, so a browser would reach another stack: {stray}")
     app_port = next(p[1] for p in compose.published_ports(config)
                     if p[0] == state.app_service and p[3] == APP_PORT)
     state.url = f"http://localhost:{app_port}"
@@ -577,6 +613,7 @@ def describe(state: State) -> dict:
         "app_service": state.app_service or None,
         "containers": containers,
         "project": state.project or project_name(state.pr),
+        "isolation": {"port_offset": state.port_offset, "shared": state.shared, "stray_urls": state.stray_urls},
     }
 
 
