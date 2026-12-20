@@ -80,6 +80,11 @@ class State:
     build_volumes: list[str] = field(default_factory=list)
     build_images: list[str] = field(default_factory=list)
     ready: bool = False
+    # Where CI's settings came from when the built commit has no start-dataverse-stack action:
+    # the base branch, which the person agreed to. Empty when they came from the commit itself.
+    settings_from: str = ""
+    base_ref: str = ""
+    base_settings_ok: bool = False
     # Stopped by `down`: containers, data and images are all there, and `up` starts them again
     stopped: bool = False
 
@@ -216,7 +221,27 @@ def is_up(state: State | None) -> bool:
     return bool(state and state.ready and state.url and api_version(state.url))
 
 
-def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = False) -> State:
+def _settings_question(label_: str, commit: str, base_ref: str) -> str:
+    return (f"{label_}'s commit {commit[:8]} has no {ci_settings.ACTION_PATH}: it's older than CI's current "
+            f"setup, so this tool can't tell how CI configured its stack. It can use {base_ref}'s CI settings "
+            f"instead, but they're for newer code: settings may be missing or wrong, and test results on this "
+            f"stack aren't what CI would have got. Use {base_ref}'s settings anyway?")
+
+
+def _confirm_base_settings(label_: str, commit: str, base_ref: str, base_settings: bool) -> None:
+    """The commit has no CI settings: say why the base branch's are a poor stand-in, and stop unless the
+    person says yes. --auto-approve doesn't answer this: only --base-settings or a typed yes."""
+    if not base_ref:
+        raise DvprError(f"{label_}'s commit {commit[:8]} has no {ci_settings.ACTION_PATH}, and a branch has no "
+                        "base branch to take CI's settings from.", code="no_ci_settings")
+    warn(f"No CI settings at {commit[:8]}.")
+    if not ask(_settings_question(label_, commit, base_ref), auto_approve=base_settings, flag="--base-settings"):
+        raise DvprError("Nothing was started.", code="no_ci_settings",
+                        hint=f"Pass --base-settings to start it with {base_ref}'s CI settings anyway.")
+
+
+def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = False,
+       base_settings: bool = False) -> State:
     """Start the PR's or branch's stack and return its state. Raises Declined if nothing was started
     because a local build was needed and declined. With replace, a stack this target left behind by a
     run that didn't finish is removed first; a healthy one is reused either way."""
@@ -243,6 +268,13 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
     if not doctor.report(doctor.run_checks(repo, pr.head_sha, f"{label(number)}'s head", state_root())):
         raise DvprError("This machine isn't ready: fix the lines above, then run up again.", code="machine_not_ready")
 
+    # Asked before any download or build. A merged or conflicting PR is built from its head, so the
+    # head is what's checked; a merge commit has the base branch's action anyway.
+    base_settings_ok = False
+    if not github.has_file(repo, pr.head_sha, ci_settings.ACTION_PATH):
+        _confirm_base_settings(label(number), pr.head_sha, pr.base_ref, base_settings)
+        base_settings_ok = True
+
     try:
         ci_build = github.find_build(pr)
     except github.NoArtifact as e:
@@ -261,7 +293,8 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
         _check_no_leftover(number)
         _check_no_other_build(number, local=not ci_build)
         state = State(repo=repo, pr=number, title=pr.title, project=project_name(number),
-                      source="ci" if ci_build else "local", run_url=ci_build.run_url if ci_build else "")
+                      source="ci" if ci_build else "local", run_url=ci_build.run_url if ci_build else "",
+                      base_ref=pr.base_ref, base_settings_ok=base_settings_ok or base_settings)
         _check_isolated(state)
         _claim_ports(state, head_ports)
     if state.port_offset:
@@ -401,7 +434,15 @@ def _adopt(state: State, names: list[str], before: dict[str, str]) -> dict[str, 
 def _run_stack(state: State, ref: str, image_map: dict[str, str], src: Path) -> None:
     """From images under per-PR names and a WAR in src/target: settings, compose file, start, configure."""
     repo, number = state.repo, state.pr
-    action = github.fetch(repo, ref, ci_settings.ACTION_PATH, state.workdir / "ci")[0]
+    try:
+        action = github.fetch(repo, ref, ci_settings.ACTION_PATH, state.workdir / "ci")[0]
+    except github.NotFound:
+        if not state.base_settings_ok:
+            _confirm_base_settings(label(number), ref, state.base_ref, False)
+        warn(f"Using {state.base_ref}'s CI settings: {ref[:8]} has none of its own.")
+        action = github.fetch(repo, state.base_ref, ci_settings.ACTION_PATH, state.workdir / "ci")[0]
+        state.settings_from = state.base_ref
+        state.save()
     settings = ci_settings.parse(action.read_text())
     github.fetch(repo, ref, compose.COMPOSE_FILE, src)
     try:
@@ -683,6 +724,7 @@ def describe(state: State) -> dict:
         "containers": containers,
         "project": state.project or project_name(state.pr),
         "isolation": {"port_offset": state.port_offset, "shared": state.shared, "stray_urls": state.stray_urls},
+        "ci_settings_from": state.settings_from or None,
     }
 
 
@@ -707,4 +749,6 @@ def status() -> None:
             health = paint("didn't finish starting", ORANGE)
         say(f"{label(state.pr)}  {state.title}")
         say(f"  {state.url or '-'}  {health}")
+        if state.settings_from:
+            say(paint(f"  CI settings from {state.settings_from}, not its own commit: results may differ from CI's", ORANGE))
         detail(_origin(state) if state.commit else "not built yet")

@@ -58,6 +58,7 @@ class PullRequest:
     merged: bool
     head_sha: str
     url: str
+    base_ref: str = ""  # the branch it merges into, such as develop
 
 
 def get_pr(repo: str, number: int) -> PullRequest:
@@ -73,6 +74,7 @@ def get_pr(repo: str, number: int) -> PullRequest:
         merged=bool(data.get("merged_at")),
         head_sha=data["head"]["sha"],
         url=data["html_url"],
+        base_ref=data.get("base", {}).get("ref", ""),
     )
 
 
@@ -83,6 +85,7 @@ class Branch:
     title: str  # the head commit's subject line
     head_sha: str
     url: str
+    base_ref: str = ""  # a branch has none
 
 
 def get_branch(repo: str, name: str) -> Branch:
@@ -201,6 +204,10 @@ def tree(repo: str, ref: str) -> dict[str, dict]:
             raise DvprError(f"GitHub truncated the file list of {repo} at {ref[:8]}, so some files can't be found.")
         _trees[key] = {e["path"]: e for e in data["tree"] if e["type"] == "blob"}
     return _trees[key]
+
+
+def has_file(repo: str, ref: str, path: str) -> bool:
+    return path.strip("/") in tree(repo, ref)
 
 
 def fetch(repo: str, ref: str, path: str, dest_root: Path) -> list[Path]:

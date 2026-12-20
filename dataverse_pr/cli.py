@@ -52,6 +52,9 @@ how it behaves:
                     from GitHub's merge commit (the PR's head if it has conflicts). One local
                     build runs at a time; a CI download beside it is fine.
   fresh database    every stack starts empty, bootstrapped with CI's settings.
+  old commits       a commit older than CI's stack setup (merged or stale PRs) has no CI
+                    settings: up stops before downloading or building. --base-settings uses
+                    the base branch's instead; results may then differ from CI's.
   --json            one JSON object on stdout, for programs. `gh dataverse-pr contract` prints
                     the contract number; docs/contract.md in this tool's repository is the spec.
 
@@ -79,6 +82,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "warnings are still shown")
     p.add_argument("--replace", action="store_true",
                    help="remove a stack this target left behind by a run that didn't finish, then start")
+    p.add_argument("--base-settings", action="store_true",
+                   help="if the commit is older than CI's stack setup (no start-dataverse-stack action), "
+                        "start it with the base branch's CI settings anyway; results may differ from CI's. "
+                        "--auto-approve doesn't cover this")
     p.add_argument("--json", action="store_true", help=JSON_HELP)
     p = sub.add_parser("down", help="stop a PR's or branch's stack, keeping its data and images: up starts it again")
     p.add_argument("pr", type=target, metavar="target",
@@ -150,7 +157,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             try:
                 already = stack.is_up(stack.State.load(args.pr))
-                state = stack.up(args.repo, args.pr, auto_approve=args.auto_approve, replace=args.replace)
+                state = stack.up(args.repo, args.pr, auto_approve=args.auto_approve, replace=args.replace,
+                                 base_settings=args.base_settings)
             except stack.Declined as e:
                 say(e.message)
                 out.emit(contract.failure(the_target, e.code, e.message, e.hint))

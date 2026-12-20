@@ -41,6 +41,7 @@ images and `url`, no download or build.
 | --- | --- |
 | `--auto-approve` | Build locally if CI has no images (30 to 45 minutes). Without it, `up` fails instead. |
 | `--replace` | Remove a stack this target left behind by a run that didn't finish, then start. A healthy stack is reused; a stopped one is started again. |
+| `--base-settings` | If the commit is older than CI's stack setup (it has no `start-dataverse-stack` action), start it with the base branch's CI settings anyway. Without it, `up` fails with `no_ci_settings` before downloading or building. `--auto-approve` doesn't cover this. |
 
 ### Success
 
@@ -84,6 +85,7 @@ images and `url`, no download or build.
 | `isolation.port_offset` | How far this stack's ports are from the compose file's: 0 for the first stack, 10000 for the next... |
 | `isolation.shared` | What the compose file shares with any other stack (an external network or volume, the host's network, a writable mount from the machine, the Docker socket). Not empty: the stack runs alone. |
 | `isolation.stray_urls` | On a moved stack, `localhost` URLs still at the usual ports, which lead a browser to another stack: where, and the URL. |
+| `ci_settings_from` | `null` when CI's settings came from the built commit itself. A branch name (the base branch) when the commit had none and `--base-settings` was agreed: results on this stack may differ from CI's. |
 
 ### Failure
 
@@ -113,6 +115,7 @@ images and `url`, no download or build.
 | `not_finished` | `down` was given a stack that never finished starting. | Ask a person whether to `delete` it. |
 | `needs_confirmation` | `delete` wasn't confirmed (`--json` without `--yes`). Nothing was removed. | Ask a person; `down` stops a stack and keeps it. |
 | `leftover_stack` | This target has a stack left from a run that didn't finish. | `--replace`, or ask a person to `delete` it. |
+| `no_ci_settings` | The commit is older than CI's stack setup (no `start-dataverse-stack` action), and using the base branch's settings wasn't agreed. Nothing was started. | Ask a person; `--base-settings` uses the base branch's, with results that may differ from CI's. |
 | `not_isolated` | A compose file shares part of the machine with other stacks (`message` says what), so its stack runs alone. | `down` the other stacks, or wait. |
 | `other_build_running` | Another target is building its images locally; one build runs at a time. | Wait for it, then retry. |
 | `ports_busy` | No free set of ports: every step up (8080, 18080, ...) is taken. | `down` another stack, or free a port (`message` says which and by what). |
@@ -155,5 +158,6 @@ Each stack has the same fields as `up`'s success, without `ok` and `already_up`.
 - **2** (0.3.0): `down` stops a stack and keeps it; `delete` removes it, as `down` did in 1, and needs
   `--yes` with `--json`. Several stacks run at once, so `url` may not be port 8080, and
   `other_stack_up` is gone. New: `health` `stopped`; reasons `no_stack`, `not_finished`,
-  `needs_confirmation`, `not_isolated`, `other_build_running`; field `isolation`.
+  `needs_confirmation`, `not_isolated`, `other_build_running`, `no_ci_settings`; fields `isolation`,
+  `ci_settings_from`; `up --base-settings`.
 - **1** (0.2.0): the first contract.
