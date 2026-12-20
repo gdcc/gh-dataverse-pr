@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/gdcc/gh-dataverse-pr/compare/v0.4.1...v0.4.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* a stopped stack is no longer reported up when another stack answers on its URL ([#18](https://github.com/gdcc/gh-dataverse-pr/issues/18)) ([ba68f95](https://github.com/gdcc/gh-dataverse-pr/commit/ba68f9508dfd62d61d023a8637b8e0e9c2f47650))
+
 ## [0.4.1](https://github.com/gdcc/gh-dataverse-pr/compare/v0.4.0...v0.4.1) (2026-12-20)
 
 
