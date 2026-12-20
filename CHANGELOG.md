@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.3.0](https://github.com/gdcc/gh-dataverse-pr/compare/v0.2.0...v0.3.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* split down into down (stop, keep) and delete (remove, asks)
+
+### Features
+
+* keep side-by-side stacks apart whatever the compose file says ([ab0cc77](https://github.com/gdcc/gh-dataverse-pr/commit/ab0cc7701220e2f85c5843576775bb7c1fcfbb06))
+* run several stacks side by side ([73d523b](https://github.com/gdcc/gh-dataverse-pr/commit/73d523b340f56e54bdba3d2aa1175afb1eabaa9d))
+* say when CI's images predate today's merge commit; --build-locally ([0d84980](https://github.com/gdcc/gh-dataverse-pr/commit/0d8498049a5841a30a0a9554ecb666f4830c12b7))
+* split down into down (stop, keep) and delete (remove, asks) ([1589524](https://github.com/gdcc/gh-dataverse-pr/commit/15895245245f41f592ace2c429e8936695ade678))
+* start old commits with the base branch's CI settings, only when told ([29f6307](https://github.com/gdcc/gh-dataverse-pr/commit/29f6307c8f89fd65022396439c232432772ea2f7))
+
+
+### Bug Fixes
+
+* four gaps between what up promises and what it did ([e4687cd](https://github.com/gdcc/gh-dataverse-pr/commit/e4687cd092123ef0fa7f20efbf7b75b694597b2d))
+* name the moved Dataverse port, not every port ([0599f9f](https://github.com/gdcc/gh-dataverse-pr/commit/0599f9fabcbba78b286cb42527df39bfb74c6dcc))
+* never let a faster build be an older one ([2581af8](https://github.com/gdcc/gh-dataverse-pr/commit/2581af8a4c1f76474adbf2a59f40fc9ae1f74003))
+* resolve the base image tag so a matching base can be reused ([2844f5a](https://github.com/gdcc/gh-dataverse-pr/commit/2844f5a1cc689cf07165f140f001886b84a147aa))
+
+
+### Performance Improvements
+
+* local builds in minutes, reusing what CI and this machine have ([11731da](https://github.com/gdcc/gh-dataverse-pr/commit/11731dac33217e72a22b8ed1c878e96bdc4f6f8a))
+
+
+### Miscellaneous Chores
+
+* keep breaking changes on minor bumps before 1.0 ([14c0bf5](https://github.com/gdcc/gh-dataverse-pr/commit/14c0bf5f6bead05c17e64abf86b07b852ba62b8a))
+
 ## [0.2.0](https://github.com/gdcc/gh-dataverse-pr/compare/v0.1.0...v0.2.0) (2026-12-18)
 
 
