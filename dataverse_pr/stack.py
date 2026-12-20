@@ -70,6 +70,8 @@ class State:
     build_label: str = ""
     # What a local build reused instead of building (CI's compiled classes, another stack's base image)
     build_reused: list[str] = field(default_factory=list)
+    # Today's commit, when the CI images in use were built from an older one (the base branch moved)
+    newer_commit: str = ""
     # Public images that `up` pulled, so `down` removes them again
     pulled_images: list[str] = field(default_factory=list)
     # The person's own gdcc/* images before up replaced their names; put back by `down` if up was
@@ -242,8 +244,20 @@ def _confirm_base_settings(label_: str, commit: str, base_ref: str, base_setting
                         hint=f"Pass --base-settings to start it with {base_ref}'s CI settings anyway.")
 
 
+def _ci_is_behind(pr: github.Source, ci_build: github.Build) -> str | None:
+    """Today's commit, if CI built its images from an older one: a PR's merge commit from before its
+    base branch moved. None when they match, or it can't be told."""
+    if not isinstance(pr, github.PullRequest):
+        return None  # a branch's run builds its head, which find_build matched
+    try:
+        built, today = github.run_commit(pr.repo, ci_build.run_id), github.current_commit(pr)
+    except DvprError:
+        return None
+    return today if built and today and built != today else None
+
+
 def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = False,
-       base_settings: bool = False) -> State:
+       base_settings: bool = False, build_locally: bool = False) -> State:
     """Start the PR's or branch's stack and return its state. Raises Declined if nothing was started
     because a local build was needed and declined. With replace, a stack this target left behind by a
     run that didn't finish is removed first; a healthy one is reused either way."""
@@ -277,16 +291,33 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
         _confirm_base_settings(label(number), pr.head_sha, pr.base_ref, base_settings)
         base_settings_ok = True
 
-    try:
-        ci_build = github.find_build(pr)
-    except github.NoArtifact as e:
+    newer = ""
+    if build_locally:
         ci_build = None
-        if not _offer_local_build(repo, pr, e, auto_approve):
-            raise Declined("Nothing was started.", hint=f"{e.message} Pass --auto-approve to build locally.",
-                           code=contract.NO_ARTIFACT_REASONS.get(e.reason, "no_artifact"))
+        step("Building locally (--build-locally), not using CI's images")
+        if not doctor.report(doctor.check_build_tools(build.java_required(repo, pr.head_sha)),
+                             ready="Ready to build locally"):
+            raise DvprError("Can't build locally: fix the lines above.", code="cannot_build")
     else:
-        ok("Found CI-built images, reusing them")
-        detail(ci_build.run_url)
+        try:
+            ci_build = github.find_build(pr)
+        except github.NoArtifact as e:
+            ci_build = None
+            if not _offer_local_build(repo, pr, e, auto_approve):
+                raise Declined("Nothing was started.", hint=f"{e.message} Pass --auto-approve to build locally.",
+                               code=contract.NO_ARTIFACT_REASONS.get(e.reason, "no_artifact"))
+        else:
+            ok("Found CI-built images")
+            detail(ci_build.run_url)
+            newer = _ci_is_behind(pr, ci_build) or ""
+            if newer:
+                warn(f"CI built them before {pr.base_ref or 'the base branch'} moved: today's merge commit is "
+                     f"{newer[:8]}, so they test the PR against an older {pr.base_ref or 'base branch'}.")
+                if ask(f"Build today's {newer[:8]} locally instead? ({build.ESTIMATE}; "
+                       "no means CI's images, as CI tested them)", flag="--build-locally"):
+                    ci_build, newer = None, ""
+                else:
+                    detail("Using CI's images as CI tested them")
 
     # Claim this PR's ports before the slow part (download or build), as published by its head.
     # The merge commit's compose file can differ; they're claimed again before the stack starts.
@@ -296,7 +327,8 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
         _check_no_other_build(number, local=not ci_build)
         state = State(repo=repo, pr=number, title=pr.title, project=project_name(number),
                       source="ci" if ci_build else "local", run_url=ci_build.run_url if ci_build else "",
-                      base_ref=pr.base_ref, base_settings_ok=base_settings_ok or base_settings)
+                      base_ref=pr.base_ref, base_settings_ok=base_settings_ok or base_settings,
+                      newer_commit=newer)
         _check_isolated(state)
         _claim_ports(state, head_ports)
     if state.port_offset:
@@ -756,7 +788,7 @@ def describe(state: State) -> dict:
         "version": version,
         "commit": state.commit or None,
         "images": {"source": state.source, "run_url": state.run_url or None, "build": state.build_label or None,
-                   "reused": state.build_reused},
+                   "reused": state.build_reused, "newer_commit": state.newer_commit or None},
         "admin": {"user": "dataverseAdmin", "password": "admin1"},
         "app_service": state.app_service or None,
         "containers": containers,
@@ -800,6 +832,9 @@ def status() -> None:
             health = paint("didn't finish starting", ORANGE)
         say(f"{label(state.pr)}  {state.title}")
         say(f"  {state.url or '-'}  {health}")
+        if state.newer_commit:
+            say(paint(f"  CI's images predate today's merge commit {state.newer_commit[:8]}: to test that one, "
+                      "replace this stack with a local build (up --build-locally)", ORANGE))
         if state.settings_from:
             say(paint(f"  CI settings from {state.settings_from}, not its own commit: results may differ from CI's", ORANGE))
         detail(_origin(state) if state.commit else "not built yet")

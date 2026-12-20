@@ -203,14 +203,22 @@ def find_java_build(pr: Source) -> JavaBuild | None:
         artifacts = api(f"repos/{pr.repo}/actions/runs/{wf_run['id']}/artifacts?name={JAVA_ARTIFACT}")["artifacts"]
         if not any(not a["expired"] for a in artifacts):
             continue
-        # Every job of a run checks out the same commit (GITHUB_SHA)
-        jobs = api(f"repos/{pr.repo}/actions/runs/{wf_run['id']}/jobs?per_page=100")["jobs"]
-        for job in jobs:
-            if job.get("conclusion") != "success":
-                continue
-            commit = checkout_commit(job_log(pr.repo, job["id"]))
-            if commit:
-                return JavaBuild(run_id=wf_run["id"], run_url=wf_run["html_url"], commit=commit)
+        commit = run_commit(pr.repo, wf_run["id"])
+        if commit:
+            return JavaBuild(run_id=wf_run["id"], run_url=wf_run["html_url"], commit=commit)
+    return None
+
+
+def run_commit(repo: str, run_id: int) -> str | None:
+    """The commit a CI run checked out, from its first successful job's log. Every job of a run checks
+    out the same one (GITHUB_SHA): for a PR, its merge commit as it was when the run started."""
+    jobs = api(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")["jobs"]
+    for job in jobs:
+        if job.get("conclusion") != "success":
+            continue
+        commit = checkout_commit(job_log(repo, job["id"]))
+        if commit:
+            return commit
     return None
 
 

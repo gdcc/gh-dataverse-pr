@@ -169,3 +169,29 @@ class FreshClassesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CiBehindTest(unittest.TestCase):
+    PR = github.PullRequest(repo="r", number=13005, title="t", state="open", merged=False,
+                            head_sha="280f117f", url="u", base_ref="develop")
+    BUILD = github.Build(run_id=1, run_url="u", workflow="w", size_bytes=1, expires_at="x")
+
+    def behind(self, built, today, pr=PR):
+        from dataverse_pr import stack
+        with mock.patch.object(github, "run_commit", return_value=built), \
+                mock.patch.object(github, "current_commit", return_value=today):
+            return stack._ci_is_behind(pr, self.BUILD)
+
+    def test_ci_built_an_older_merge(self):
+        self.assertEqual(self.behind("14df1518", "72657442"), "72657442")
+
+    def test_ci_built_todays(self):
+        self.assertIsNone(self.behind("72657442", "72657442"))
+
+    def test_unknown_is_not_reported(self):
+        self.assertIsNone(self.behind(None, "72657442"))
+        self.assertIsNone(self.behind("14df1518", None))
+
+    def test_a_branch_builds_its_head(self):
+        branch = github.Branch(repo="r", name="develop", title="t", head_sha="abc", url="u")
+        self.assertIsNone(self.behind("x", "y", pr=branch))

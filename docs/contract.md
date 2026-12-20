@@ -41,6 +41,7 @@ images and `url`, no download or build.
 | --- | --- |
 | `--auto-approve` | Build locally if CI has no images (30 to 45 minutes). Without it, `up` fails instead. |
 | `--replace` | Remove a stack this target left behind by a run that didn't finish, then start. A healthy stack is reused; a stopped one is started again. |
+| `--build-locally` | Build the images on this machine from today's commit, even when CI has images. Without it, when CI's images predate today's merge commit, `up --json` uses CI's and reports `images.newer_commit`. |
 | `--base-settings` | If the commit is older than CI's stack setup (it has no `start-dataverse-stack` action), start it with the base branch's CI settings anyway. Without it, `up` fails with `no_ci_settings` before downloading or building. `--auto-approve` doesn't cover this. |
 
 ### Success
@@ -78,6 +79,7 @@ images and `url`, no download or build.
 | `images.source` | `ci` (the PR's CI artifact) or `local` (built on this machine). |
 | `images.run_url` | The CI run the images came from, for `ci`. |
 | `images.build` | What a local build built (such as `refs/pull/123/merge`), for `local`. |
+| `images.newer_commit` | Today's merge commit, when CI built its images before the base branch moved, so they test the PR against an older base branch. `null` otherwise. |
 | `images.reused` | What a local build reused instead of building: CI's compiled classes (with the run's URL), another stack's base image. Empty for `ci`. |
 | `admin` | The superuser the bootstrap creates. |
 | `app_service` | The Compose service that runs Dataverse. |
@@ -169,5 +171,6 @@ Each stack has the same fields as `up`'s success, without `ok` and `already_up`.
   `--yes` with `--json`. Several stacks run at once, so `url` may not be port 8080, and
   `other_stack_up` is gone. New: `health` `stopped`; reasons `no_stack`, `not_finished`,
   `needs_confirmation`, `not_isolated`, `other_build_running`, `no_ci_settings`; fields `isolation`,
-  `ci_settings_from`, `images.reused`; `up --base-settings`; the `cache` command.
+  `ci_settings_from`, `images.reused`, `images.newer_commit`; `up --base-settings`, `up --build-locally`;
+  the `cache` command.
 - **1** (0.2.0): the first contract.
