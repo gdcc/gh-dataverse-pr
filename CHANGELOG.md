@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/gdcc/gh-dataverse-pr/compare/v0.3.2...v0.4.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* one stack at a time, on the standard ports ([#14](https://github.com/gdcc/gh-dataverse-pr/issues/14))
+
+### Features
+
+* one stack at a time, on the standard ports ([#14](https://github.com/gdcc/gh-dataverse-pr/issues/14)) ([0ea082b](https://github.com/gdcc/gh-dataverse-pr/commit/0ea082bc7f2feb4e4aabb4c09428a917e951611b))
+
 ## [0.3.2](https://github.com/gdcc/gh-dataverse-pr/compare/v0.3.1...v0.3.2) (2026-12-20)
 
 
