@@ -3,7 +3,7 @@
 The PR's compose file is rendered to JSON by `docker compose config`, so no YAML handling is needed
 here, then rewritten so that the stack:
   - uses the images loaded from the PR's artifact, under per-PR tags, and never builds or pulls them
-  - has no fixed container names (dev_dataverse...), so several PRs can coexist later
+  - has no fixed container names (dev_dataverse...), so several stacks can run side by side
   - keeps its data in named volumes, which `down` removes, instead of bind mounts on disk
   - still answers to each service's hostname (postgres, solr...) on its networks
 """
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -143,6 +144,42 @@ def published_ports(config: dict) -> list[tuple[str, int, str, int]]:
             if port.get("published"):
                 found.append((name, int(port["published"]), port.get("host_ip", ""), int(port["target"])))
     return found
+
+
+_LOCALHOST_PORT = re.compile(r"(?<![\w.-])localhost:(\d+)\b")
+
+
+def shift_ports(config: dict, offset: int) -> dict:
+    """Publish every port `offset` higher, for a stack running beside another one.
+
+    Some services tell browsers where to find them, as http://localhost:<published port> in an
+    environment variable or the command (Keycloak's KC_HOSTNAME, the previewers' PREVIEWERS_PROVIDER_URL).
+    Those move with the ports. Names such as s3.localhost:4566 don't: containers use them too, at the
+    container's own port."""
+    if not offset:
+        return config
+    published = {int(p["published"]) for svc in config["services"].values()
+                 for p in svc.get("ports") or [] if p.get("published")}
+
+    def move(text: str) -> str:
+        return _LOCALHOST_PORT.sub(
+            lambda m: f"localhost:{int(m.group(1)) + offset}" if int(m.group(1)) in published else m.group(0), text)
+
+    for svc in config["services"].values():
+        for port in svc.get("ports") or []:
+            if port.get("published"):
+                port["published"] = str(int(port["published"]) + offset)
+        env = svc.get("environment")
+        if isinstance(env, dict):
+            svc["environment"] = {k: move(v) if isinstance(v, str) else v for k, v in env.items()}
+        elif isinstance(env, list):
+            svc["environment"] = [move(v) for v in env]
+        cmd = svc.get("command")
+        if isinstance(cmd, str):
+            svc["command"] = move(cmd)
+        elif isinstance(cmd, list):
+            svc["command"] = [move(c) for c in cmd]
+    return config
 
 
 def service_with_image(config: dict, image: str) -> str | None:

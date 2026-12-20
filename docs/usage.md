@@ -46,6 +46,14 @@ The first start takes a few minutes. When it finishes:
 
 If the PR is already up, `up` just prints its URL.
 
+### Several at once
+
+Start another target while one is up, for example `develop` to reproduce a bug next to the PR that fixes it. Its ports move 10000 up, so it's at <http://localhost:18080>; a third goes to 28080. A stack keeps its ports until `down`. `--json` gives each stack's `url`.
+
+The Dataverse UI and API work the same on every stack. Services that send the browser to a `localhost` URL (Keycloak login, the previewers) follow their stack's ports. The `s3` store's presigned URLs don't: they name `s3.localhost:4566` for containers and browsers alike, so direct downloads from that store only work on the stack at the compose file's own ports.
+
+Two local builds don't run at once: the second `up` stops and says so. A CI download beside a build is fine.
+
 If you interrupt `up` (Ctrl-C), run `down` for the same PR to clean up what it started.
 
 ## Start a branch: `up develop`

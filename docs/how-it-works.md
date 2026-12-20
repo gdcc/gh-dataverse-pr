@@ -39,6 +39,12 @@ Checking that a port is free isn't enough when two `up`s run at once: both would
 
 Under a short lock (`$XDG_STATE_HOME/gh-dataverse-pr/.lock`), it writes them into the PR's state file before it downloads or builds anything, and again just before starting the stack, in case the merge commit publishes different ones. Another `up` sees the claim even though nothing is listening yet. `down` deletes the state, which releases them. Programs outside this tool are caught by checking the port is free at both points.
 
+Several stacks run side by side, so a taken port doesn't stop `up`. The first stack gets the compose file's ports. If any of them is claimed by another stack or held by another program, every port moves up by the same step, 10000, then 20000, while they stay valid port numbers (`dataverse_pr/ports.py`). The state records the step, and the second claim keeps it, so a stack's URL doesn't change. The compose file is rewritten to publish the moved ports, and `http://localhost:<port>` URLs in services' environment and command move with them: those are addresses for the browser (Keycloak's hostname, the previewers). Other names, such as `s3.localhost:4566`, stay: containers use them too, at the container's own port.
+
+## Image names when stacks run together
+
+`docker load` would put the artifact's images under their usual names, gdcc/dataverse:unstable and so on, and a local build of another PR produces images under the same names. So `up` renames the images inside the archive as it streams it to `docker load` (`manifest.json`, `repositories`, and the containerd name in `index.json`): they arrive as dvpr-<N>/gdcc/... and the gdcc/* names are never touched. A local build can't do that, as Maven names its images, so only one local build runs at a time. What a build leaves in Docker is found by comparing before and after; images another stack runs are left out of that, and a public image two stacks share is removed by the `down` of the last one using it.
+
 ## Local builds
 
 The build follows CI's Build Containers job. It shallow-fetches `refs/pull/<N>/merge` (the PR's head if it has merge conflicts), or `refs/heads/<branch>` for a branch, builds the base image, then runs `mvn -Pct package`.

@@ -42,7 +42,7 @@ Scripts and other tools: add `--json` to `up`, `down` or `status` for one JSON o
 
 ## Good to know
 
-- **One stack at a time.** The stack uses fixed ports (8080, 5432, 8983, ...). Run `down` before starting another.
+- **Several stacks at once.** The first stack gets the compose file's ports (8080, 5432, 8983, ...). Another, such as `develop` beside a PR, gets each port 10000 higher (18080...); `up` and `status` print its URL. Each one needs about 6 GB of memory, and only one local build runs at a time.
 - **No CI images?** CI keeps them for 7 days, and skips some PRs. `up` tells you why, and offers to build the images locally instead (30 to 45 minutes, needs a JDK and Maven). See [Building locally](docs/usage.md#building-locally).
 - **Windows isn't supported.** Dataverse's Docker setup misbehaves there; `up` warns and asks first.
 - **Running in a VM?** Use a bridged network adapter if you'll build locally. See [Container DNS](docs/troubleshooting.md#container-dns).

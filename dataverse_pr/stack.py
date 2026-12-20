@@ -6,6 +6,8 @@ Everything a PR's stack leaves on the machine is one of:
   - images tagged dvpr-<N>/..., and public images (postgres, solr...) that weren't here before `up`
   - after a local build: the build cache records and buildx builders it created (see build.py)
 A branch's stack is the same with its name in place of the number: branch-develop, dvpr-develop.
+Several stacks can run at once: the first keeps the compose file's ports, the others move them up
+(ports.py).
 `down` removes all of them. state.json is written before anything else is created, so `down` works
 after a failed or interrupted `up` too.
 """
@@ -20,7 +22,7 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import build, ci_settings, compose, contract, doctor, github, images, lock
+from . import build, ci_settings, compose, contract, doctor, github, images, lock, ports as portmap
 from .doctor import port_in_use
 from .util import GREEN, ORANGE, RED, DvprError, Key, ask, detail, label, ok, paint, run, say, slug, step, warn
 
@@ -54,6 +56,8 @@ class State:
     # Host ports this PR's stack claims. Written under the lock before they're used, so no other
     # `up` takes them; released when `down` deletes this state.
     ports: list[int] = field(default_factory=list)
+    # How far this stack's ports are moved from the compose file's, to run beside other stacks
+    port_offset: int = 0
     # "ci": images from the PR's CI artifact; "local": built on this machine
     source: str = "ci"
     build_label: str = ""
@@ -131,15 +135,22 @@ def api_version(url: str) -> str | None:
 # up
 # ---------------------------------------------------------------------------------------------
 
-def _check_no_other_stack(number: Key) -> None:
-    """One PR at a time for now. Call under the lock when claiming."""
+def _check_no_leftover(number: Key) -> None:
+    """Call under the lock when claiming."""
     if State.load(number):
         raise DvprError(f"{label(number)} has a stack left over from an earlier run that didn't finish.",
                         hint=f"Remove it with: gh dataverse-pr down {number}", code="leftover_stack")
-    others = [s for s in all_states() if s.pr != number]
-    if others:
-        raise DvprError(f"{label(others[0].pr)} is already up. For now, one stack runs at a time.",
-                        hint=f"Take it down first with: gh dataverse-pr down {others[0].pr}", code="other_stack_up")
+
+
+def _check_no_other_build(number: Key, *, local: bool) -> None:
+    """Two local builds at once would mix up each other's images: both produce gdcc/dataverse:unstable
+    and the like before `up` gives them per-PR names. Call under the lock when claiming."""
+    if not local:
+        return
+    building = [s for s in all_states() if s.pr != number and s.source == "local" and not s.commit]
+    if building:
+        raise DvprError(f"{label(building[0].pr)} is building its images on this machine; one build runs at a time.",
+                        hint="Wait for it to finish, then run up again.", code="other_build_running")
 
 
 def claimed_ports(except_pr: Key) -> dict[int, Key]:
@@ -148,17 +159,26 @@ def claimed_ports(except_pr: Key) -> dict[int, Key]:
 
 
 def _claim_ports(state: State, ports: list[tuple[str, int, str, int]]) -> None:
-    """Claim these ports for the PR and save its state. Call with the lock held.
+    """Claim the PR's ports, as the compose file publishes them, and save its state. Call with the lock held.
 
-    A claim is what stops another `up` taking a port before this one's stack binds it. The live check
-    catches programs outside this tool, such as your own docker-compose-dev.yml stack."""
+    If another stack has claimed any of them, or another program holds one, all of them move up by
+    the same step (ports.py), and the state records how far. A stack that has claimed before keeps
+    its step if it can. A claim is what stops another `up` taking a port before this one's stack
+    binds it. The live check catches programs outside this tool, such as your own docker-compose-dev.yml stack."""
     others = claimed_ports(state.pr)
-    taken = [f"{port} (claimed by {label(others[port])})" for _, port, _, _ in ports if port in others]
-    taken += [f"{port} for {svc} (held by {doctor.holder(port)})"
-              for svc, port, ip, _ in ports if port not in others and port_in_use(port, ip)]
-    if taken:
-        raise DvprError("Ports in use: " + ", ".join(taken), code="ports_busy")
-    state.ports = sorted({port for _, port, _, _ in ports})
+    mine = set(state.ports)
+    in_use = lambda port, ip: port not in mine and port_in_use(port, ip)  # noqa: E731
+    offset = portmap.find_offset(ports, others, in_use, prefer=state.port_offset if state.ports else None)
+    if offset is None:
+        taken = [f"{port} (claimed by {label(others[port])})" for _, port, _, _ in ports if port in others]
+        taken += [f"{port} for {svc} (held by {doctor.holder(port)})"
+                  for svc, port, ip, _ in ports if port not in others and port_in_use(port, ip)]
+        raise DvprError("Ports in use: " + ", ".join(taken),
+                        hint="Every free set of ports was tried. Take another stack down first.", code="ports_busy")
+    if offset != state.port_offset and state.ports:
+        warn(f"Ports {', '.join(map(str, state.ports))} were taken meanwhile: moving this stack's ports.")
+    state.port_offset = offset
+    state.ports = sorted({port for _, port, _, _ in portmap.shifted(ports, offset)})
     state.save()
 
 class Declined(DvprError):
@@ -180,7 +200,7 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
     if existing and replace:
         warn(f"{label(number)} has a stack left over from an earlier run: removing it first (--replace).")
         down(repo, number)
-    _check_no_other_stack(number)  # again under the lock, before claiming ports
+    _check_no_leftover(number)  # again under the lock, before claiming ports
 
     if isinstance(number, int):
         pr = github.get_pr(repo, number)
@@ -209,10 +229,15 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
     # The merge commit's compose file can differ; they're claimed again before the stack starts.
     head_ports = doctor.ports_at(repo, pr.head_sha)
     with lock.held(state_root()):
-        _check_no_other_stack(number)
+        _check_no_leftover(number)
+        _check_no_other_build(number, local=not ci_build)
         state = State(repo=repo, pr=number, title=pr.title, project=project_name(number),
                       source="ci" if ci_build else "local", run_url=ci_build.run_url if ci_build else "")
         _claim_ports(state, head_ports)
+    if state.port_offset:
+        others = ", ".join(label(s.pr) for s in all_states() if s.pr != number) or "another program"
+        detail(f"Ports {', '.join(map(str, [p[1] for p in head_ports]))} are taken ({others}): "
+               f"this stack's are {state.port_offset} higher")
     src = state.workdir / "src"
 
     if ci_build:
@@ -256,10 +281,7 @@ def _images_from_artifact(state: State, ci_build: github.Build, src: Path) -> tu
     state.save()
 
     step("Loading the images")
-    before = images.local_tags()
-    _remember_tags(state, before)
-    loaded = images.load(art / "images.tar.zst")
-    image_map = _adopt(state, loaded, before)
+    image_map = {compose.normalize(k): v for k, v in images.load(art / "images.tar.zst", state.pr).items()}
     (art / "images.tar.zst").unlink()
 
     _extract_war(art / "target-dataverse.tar.zst", src / compose.WAR_DIR)
@@ -278,8 +300,11 @@ def _images_from_build(state: State, src: Path) -> tuple[str, dict[str, str]]:
     finally:
         # Even after a failed build, `down` must find what it left in Docker
         found = build.leftovers(before)
+        # Another stack may have started meanwhile and pulled postgres, solr...: those are its own
+        others = images_of_other_stacks(state.pr)
         state.build_cache, state.build_containers = found.cache, found.containers
-        state.build_volumes, state.build_images = found.volumes, found.images
+        state.build_volumes = found.volumes
+        state.build_images = [ref for ref in found.images if ref not in others]
         state.save()
     state.commit = commit
     state.build_label = build_label
@@ -290,6 +315,20 @@ def _images_from_build(state: State, src: Path) -> tuple[str, dict[str, str]]:
     shutil.move(str(war), str(src / compose.WAR_DIR / "dataverse"))
     build.remove_source(state.workdir)
     return commit, image_map
+
+
+def stack_images(state: State) -> set[str]:
+    """The images a stack runs, from its compose file, and those it pulled."""
+    refs = set(state.pulled_images)
+    try:
+        config = json.loads(state.compose_json.read_text())
+    except (OSError, ValueError):
+        return refs
+    return refs | {svc["image"] for svc in config.get("services", {}).values() if svc.get("image")}
+
+
+def images_of_other_stacks(pr: Key) -> set[str]:
+    return {ref for s in all_states() if s.pr != pr for ref in stack_images(s)}
 
 
 def _remember_tags(state: State, tags: dict[str, str]) -> None:
@@ -331,13 +370,16 @@ def _run_stack(state: State, ref: str, image_map: dict[str, str], src: Path) -> 
     if not state.app_service:
         raise DvprError("Couldn't find the Dataverse service in the compose file (no service uses gdcc/dataverse).")
     ports = compose.published_ports(config)
-    app_port = next((p[1] for p in ports if p[0] == state.app_service and p[3] == APP_PORT), None)
-    if app_port is None:
+    if not any(p[0] == state.app_service and p[3] == APP_PORT for p in ports):
         raise DvprError(f'The compose file doesn\'t publish port {APP_PORT} of service "{state.app_service}".')
-    state.url = f"http://localhost:{app_port}"
 
     with lock.held(state_root()):
         _claim_ports(state, ports)
+    config = compose.shift_ports(config, state.port_offset)
+    app_port = next(p[1] for p in compose.published_ports(config)
+                    if p[0] == state.app_service and p[3] == APP_PORT)
+    state.url = f"http://localhost:{app_port}"
+    state.save()
     compose.write(config, state.compose_json)
     public = sorted({svc["image"] for svc in config["services"].values()
                      if not svc["image"].startswith(images.tag_prefix(number))})
@@ -450,6 +492,8 @@ def down(repo: str, number: Key) -> None:
         _restore_tags(state)
     for ref in images.pr_tags(number):
         run(["docker", "rmi", ref], check=False)
+    with lock.held(state_root()):
+        _pass_on_pulled_images(state)
     for ref in state.pulled_images:
         if run(["docker", "rmi", ref], check=False).returncode != 0:
             warn(f"Kept {ref}: something else is using it")
@@ -469,6 +513,22 @@ def down(repo: str, number: Key) -> None:
                         hint="Run down again, or look for containers, images and volumes named "
                              f"{project_name(number)}.")
     ok(f"{label(number)} is gone")
+
+
+def _pass_on_pulled_images(state: State) -> None:
+    """A public image this stack pulled may be one another stack uses too: that one found it here
+    already, so it didn't note it as pulled. Leave it for that stack's `down` to remove. Call with the lock held."""
+    keep = []
+    for ref in state.pulled_images:
+        heir = next((s for s in all_states() if s.pr != state.pr and ref in stack_images(s)), None)
+        if heir is None:
+            keep.append(ref)
+        else:
+            if ref not in heir.pulled_images:
+                heir.pulled_images.append(ref)
+                heir.save()
+            detail(f"Kept {ref}: {label(heir.pr)} uses it, and its down removes it")
+    state.pulled_images = keep
 
 
 def _restore_tags(state: State) -> None:

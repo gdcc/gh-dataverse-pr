@@ -105,8 +105,9 @@ once with `"already_up": true`.
 | `artifact_forbidden` | GitHub refused to download CI's artifact with this token. | Use a token with Actions read access (see the hint). |
 | `not_found` | No such PR or branch. | Fix the target. |
 | `leftover_stack` | This target has a stack left from a run that didn't finish. | `--replace`, or `down` then `up`. |
-| `other_stack_up` | Another stack is up; one runs at a time. | `down` the other one. |
-| `ports_busy` | A port the stack needs is taken. | Free it (`message` says which and by what). |
+| `other_stack_up` | No longer returned: several stacks run side by side. | - |
+| `other_build_running` | Another target is building its images locally; one build runs at a time. | Wait for it, then retry. |
+| `ports_busy` | No free set of ports: every step up (8080, 18080, ...) is taken. | `down` another stack, or free a port (`message` says which and by what). |
 | `docker_unavailable` | Docker or Docker Compose can't be used. | Fix the machine. |
 | `machine_not_ready` | The machine's checks failed. | See stderr, or run `doctor`. |
 | `cannot_build` | No CI images, and this machine can't build locally. | See stderr; `hint` says why there were no images. |

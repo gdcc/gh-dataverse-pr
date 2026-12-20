@@ -60,31 +60,56 @@ class LockTest(StateDirTest):
 
 
 class ClaimTest(StateDirTest):
-    PORTS = [("dev_dataverse", 61080, "", 8080), ("dev_solr", 61983, "", 8983)]
+    PORTS = [("dev_dataverse", 41080, "", 8080), ("dev_solr", 41983, "", 8983)]
 
     def test_claims_are_saved(self):
         state = stack.State(repo="r", pr=1)
         stack._claim_ports(state, self.PORTS)
-        self.assertEqual(stack.State.load(1).ports, [61080, 61983])
+        self.assertEqual(stack.State.load(1).ports, [41080, 41983])
 
-    def test_another_prs_claim_wins_even_when_nothing_listens(self):
-        stack.State(repo="r", pr=2, ports=[61080]).save()
-        with self.assertRaisesRegex(DvprError, r"61080 \(claimed by PR #2\)"):
-            stack._claim_ports(stack.State(repo="r", pr=1), self.PORTS)
+    def test_another_prs_claim_moves_the_ports_even_when_nothing_listens(self):
+        stack.State(repo="r", pr=2, ports=[41080]).save()
+        with mock.patch("dataverse_pr.stack.port_in_use", return_value=False):
+            state = stack.State(repo="r", pr=1)
+            stack._claim_ports(state, self.PORTS)
+        self.assertEqual((state.port_offset, state.ports), (10000, [51080, 51983]))
+        self.assertEqual(stack.State.load(1).ports, [51080, 51983])
 
-    def test_two_ups_racing_for_the_same_ports_one_wins(self):
+    def test_a_stack_keeps_its_ports_when_it_claims_again(self):
+        stack.State(repo="r", pr=2, ports=[8080, 8983]).save()
+        ports = [("dataverse", 8080, "", 8080), ("solr", 8983, "", 8983)]
+        with mock.patch("dataverse_pr.stack.port_in_use", return_value=False):
+            state = stack.State(repo="r", pr=1)
+            stack._claim_ports(state, ports)
+            self.assertEqual((state.port_offset, state.ports), (10000, [18080, 18983]))
+            stack.State.load(2).workdir.joinpath("state.json").unlink()  # PR #2 goes down
+            stack._claim_ports(state, ports)  # the merge commit's ports, before starting
+        self.assertEqual((state.port_offset, state.ports), (10000, [18080, 18983]))
+
+    def test_a_program_outside_the_tool_moves_the_ports_too(self):
+        ports = [("dataverse", 8080, "", 8080)]
+        with mock.patch("dataverse_pr.stack.port_in_use", side_effect=lambda port, ip: port == 8080):
+            state = stack.State(repo="r", pr=1)
+            stack._claim_ports(state, ports)
+        self.assertEqual(state.ports, [18080])
+
+    def test_no_free_set_of_ports_is_ports_busy(self):
+        with mock.patch("dataverse_pr.stack.port_in_use", return_value=True), \
+                mock.patch("dataverse_pr.doctor.holder", return_value="another program"):
+            with self.assertRaises(DvprError) as cm:
+                stack._claim_ports(stack.State(repo="r", pr=1), self.PORTS)
+        self.assertEqual(cm.exception.code, "ports_busy")
+
+    def test_two_ups_racing_get_different_ports(self):
         script = textwrap.dedent(f"""
             import sys; sys.path.insert(0, {REPO_ROOT!r})
             from dataverse_pr import lock, stack
-            from dataverse_pr.util import DvprError
             sys.stdin.readline()  # start together
-            try:
-                with lock.held(stack.state_root()):
-                    stack._check_no_other_stack(int(sys.argv[1]))
-                    stack._claim_ports(stack.State(repo="r", pr=int(sys.argv[1])), {self.PORTS!r})
-                print("won")
-            except DvprError as e:
-                print("lost")
+            with lock.held(stack.state_root()):
+                stack._check_no_leftover(int(sys.argv[1]))
+                state = stack.State(repo="r", pr=int(sys.argv[1]))
+                stack._claim_ports(state, {self.PORTS!r})
+            print(state.ports)
         """)
         procs = [subprocess.Popen([sys.executable, "-c", script, str(n)], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, env=dict(os.environ)) for n in (101, 102)]
@@ -97,9 +122,34 @@ class ClaimTest(StateDirTest):
             results.append(p.stdout.read().decode().strip())
             p.stdout.close()
             p.wait()
-        results.sort()
-        self.assertEqual(results, ["lost", "won"])
-        self.assertEqual(len(stack.all_states()), 1)
+        self.assertEqual(len(stack.all_states()), 2)
+        self.assertEqual(len(set(results)), 2, results)
+        claimed = [port for s in stack.all_states() for port in s.ports]
+        self.assertEqual(len(claimed), len(set(claimed)))
+
+
+class OtherStacksTest(StateDirTest):
+    def test_one_local_build_at_a_time(self):
+        stack.State(repo="r", pr=2, source="local").save()
+        with self.assertRaises(DvprError) as cm:
+            stack._check_no_other_build(1, local=True)
+        self.assertEqual(cm.exception.code, "other_build_running")
+        stack._check_no_other_build(1, local=False)  # CI images: no build to clash with
+
+    def test_a_finished_build_doesnt_block(self):
+        stack.State(repo="r", pr=2, source="local", commit="abc").save()
+        stack._check_no_other_build(1, local=True)
+
+    def test_down_leaves_a_shared_public_image_to_the_stack_still_using_it(self):
+        first = stack.State(repo="r", pr=1, pulled_images=["postgres:17", "solr:9"])
+        first.save()
+        second = stack.State(repo="r", pr="develop")
+        second.save()
+        second.compose_json.write_text('{"services": {"postgres": {"image": "postgres:17"}}}')
+        with mock.patch("dataverse_pr.stack.detail"):
+            stack._pass_on_pulled_images(first)
+        self.assertEqual(first.pulled_images, ["solr:9"])
+        self.assertEqual(stack.State.load("develop").pulled_images, ["postgres:17"])
 
 
 if __name__ == "__main__":
