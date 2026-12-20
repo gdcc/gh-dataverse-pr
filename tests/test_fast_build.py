@@ -195,3 +195,22 @@ class CiBehindTest(unittest.TestCase):
     def test_a_branch_builds_its_head(self):
         branch = github.Branch(repo="r", name="develop", title="t", head_sha="abc", url="u")
         self.assertIsNone(self.behind("x", "y", pr=branch))
+
+
+class BaseTagTest(unittest.TestCase):
+    def test_parse_version_as_the_plugin_does(self):
+        v = build.parsed_version("6.13")
+        self.assertEqual((v["majorVersion"], v["nextMinorVersion"]), ("6", "14"))
+        self.assertEqual(build.parsed_version("6.14.1-SNAPSHOT")["nextIncrementalVersion"], "2")
+        self.assertEqual(build.parsed_version("not a version"), {})
+
+    def test_the_tag_maven_leaves_unresolved_is_resolved(self):
+        answers = {"base.image": "gdcc/base:${parsedVersion.majorVersion}.${parsedVersion.nextMinorVersion}-noble-p7.2026.9-j21",
+                   "project.version": "6.13"}
+        with mock.patch.object(build, "evaluate", side_effect=lambda src, m2, log, expr, pom=None, **k: answers[expr]):
+            self.assertEqual(build.expected_base_image(Path("/s"), Path("/m"), Path("/l")),
+                             "gdcc/base:6.14-noble-p7.2026.9-j21")
+
+    def test_an_unknown_placeholder_means_no_name(self):
+        with mock.patch.object(build, "evaluate", return_value="gdcc/base:${something.else}"):
+            self.assertIsNone(build.expected_base_image(Path("/s"), Path("/m"), Path("/l")))

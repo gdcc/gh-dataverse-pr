@@ -223,7 +223,8 @@ def build_compose_images(src: Path, built: set[str], log: Path) -> list[str]:
     return extra
 
 
-def evaluate(src: Path, m2: Path, log: Path, expression: str, pom: str | None = None) -> str | None:
+def evaluate(src: Path, m2: Path, log: Path, expression: str, pom: str | None = None, *,
+             allow_unresolved: bool = False) -> str | None:
     """A property as Maven resolves it for this commit with the ct profile, or None."""
     config_home = m2.parent / "config"
     config_home.mkdir(parents=True, exist_ok=True)
@@ -233,17 +234,36 @@ def evaluate(src: Path, m2: Path, log: Path, expression: str, pom: str | None = 
                           env=dict(os.environ, XDG_CONFIG_HOME=str(config_home)))
     text = proc.stdout.decode(errors="replace").strip().splitlines()
     value = text[-1].strip() if text else ""
-    if proc.returncode != 0 or not value or "${" in value or " " in value:
+    if proc.returncode != 0 or not value or " " in value or ("${" in value and not allow_unresolved):
         with log.open("ab") as out:
             out.write(f"\n$ {' '.join(cmd)}\n".encode() + proc.stdout)
         return None
     return value
 
 
+_PARSED = re.compile(r"\$\{parsedVersion\.(\w+)\}")
+
+
+def parsed_version(version: str) -> dict[str, str]:
+    """build-helper-maven-plugin's parse-version properties for a version such as 6.13 or 6.14.1-SNAPSHOT,
+    which Maven only sets while a build runs: help:evaluate leaves them unresolved."""
+    m = re.match(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-(.+))?$", version)
+    if not m:
+        return {}
+    major, minor, incremental = (int(m.group(i) or 0) for i in (1, 2, 3))
+    return {"majorVersion": str(major), "minorVersion": str(minor), "incrementalVersion": str(incremental),
+            "nextMajorVersion": str(major + 1), "nextMinorVersion": str(minor + 1),
+            "nextIncrementalVersion": str(incremental + 1), "qualifier": m.group(4) or ""}
+
+
 def expected_base_image(src: Path, m2: Path, log: Path) -> str | None:
-    """The base image name this commit's poms ask for (gdcc/base:<tag>)."""
-    name = evaluate(src, m2, log, "base.image")
-    return name if name and name.startswith("gdcc/base:") else None
+    """The base image name this commit's poms ask for (gdcc/base:<tag>). None if it can't be told."""
+    name = evaluate(src, m2, log, "base.image", allow_unresolved=True)
+    if name and _PARSED.search(name):
+        version = evaluate(src, m2, log, "project.version")
+        values = parsed_version(version or "")
+        name = _PARSED.sub(lambda m: values.get(m.group(1), m.group(0)), name)
+    return name if name and name.startswith("gdcc/base:") and "${" not in name else None
 
 
 def upstream_layers(image: str, platform: str) -> list[str] | None:
@@ -372,9 +392,13 @@ def build(repo: str, number: Key, workdir: Path, before: DockerSnapshot, *,
             args = ["-Pct", "clean", "package", "-f", "modules/container-base/pom.xml"]
             if platform:
                 args.append(f"-Ddocker.platforms={platform}")
+            if wanted:
+                args.append(f"-Dbase.image={wanted}")
             maven(src, m2, log, f"Building the base image (1/2){' for ' + platform if platform else ''}", *args)
 
-        app_args = ["-Pct", "-T", "1C", "package"]
+        # The app image starts FROM base.image: name it, so it's the one just built or reused, and
+        # never one pulled from Docker Hub under a name the build computed differently
+        app_args = ["-Pct", "-T", "1C", "package"] + ([f"-Dbase.image={wanted}"] if wanted else [])
         if java:
             step("Downloading the classes CI compiled")
             arch = workdir / "build" / "java"
