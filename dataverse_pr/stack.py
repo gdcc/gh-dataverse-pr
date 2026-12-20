@@ -163,6 +163,20 @@ def _check_no_leftover(number: Key) -> None:
                         hint=f"Remove it with: gh dataverse-pr delete {number}", code="leftover_stack")
 
 
+SITE_URL_ENV = "DATAVERSE_SITEURL"
+
+
+def _give_site_url(app: dict, url: str, admin_settings: dict[str, str]) -> None:
+    """Dataverse puts its own address in links, exports and mail, and without one set it assumes
+    http://localhost:8080: on a moved stack, that's another stack. Give it its real one, unless the
+    compose file or CI's settings already do (shift_ports has moved theirs)."""
+    if compose.env_value(app, SITE_URL_ENV) is not None or compose.env_value(app, "dataverse.siteUrl") is not None:
+        return
+    if any(k.lower() == ":siteurl" for k in admin_settings):
+        return
+    compose.set_env(app, SITE_URL_ENV, url)
+
+
 def _check_isolated(state: State) -> None:
     """A stack whose compose file shares something with other stacks (isolation.py) runs alone.
     Call under the lock when claiming."""
@@ -579,6 +593,8 @@ def _run_stack(state: State, ref: str, image_map: dict[str, str], src: Path) -> 
     app_port = next(p[1] for p in compose.published_ports(config)
                     if p[0] == state.app_service and p[3] == APP_PORT)
     state.url = f"http://localhost:{app_port}"
+    if state.port_offset:
+        _give_site_url(config["services"][state.app_service], state.url, settings.admin_settings)
     state.save()
     compose.write(config, state.compose_json)
     public = sorted({svc["image"] for svc in config["services"].values()

@@ -3,7 +3,7 @@ import json
 import tarfile
 import unittest
 
-from dataverse_pr import compose, images, ports
+from dataverse_pr import compose, images, ports, stack
 
 
 def in_use_none(port, ip):
@@ -102,3 +102,23 @@ class RetagTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SiteUrlTest(unittest.TestCase):
+    def test_a_moved_stack_is_told_its_address(self):
+        app = {"environment": {"DATAVERSE_DB_HOST": "postgres"}}
+        stack._give_site_url(app, "http://localhost:18080", {})
+        self.assertEqual(app["environment"]["DATAVERSE_SITEURL"], "http://localhost:18080")
+
+    def test_list_environments_work_too(self):
+        app = {"environment": ["DATAVERSE_DB_HOST=postgres"]}
+        stack._give_site_url(app, "http://localhost:18080", {})
+        self.assertIn("DATAVERSE_SITEURL=http://localhost:18080", app["environment"])
+
+    def test_an_address_the_compose_file_or_ci_sets_is_kept(self):
+        app = {"environment": {"dataverse_siteurl": "http://localhost:18080"}}
+        stack._give_site_url(app, "http://localhost:18080", {})
+        self.assertEqual(list(app["environment"]), ["dataverse_siteurl"])
+        app = {"environment": {}}
+        stack._give_site_url(app, "http://localhost:18080", {":SiteUrl": "http://localhost:18080"})
+        self.assertEqual(app["environment"], {})

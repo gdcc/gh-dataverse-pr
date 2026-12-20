@@ -198,6 +198,21 @@ def shift_ports(config: dict, offset: int) -> dict:
     return config
 
 
+def env_value(svc: dict, key: str) -> str | None:
+    """A service's environment variable, matched without regard to case."""
+    env = svc.get("environment") or {}
+    pairs = env.items() if isinstance(env, dict) else ((e.split("=", 1) + [""])[:2] for e in env)
+    return next((v for k, v in pairs if k.lower() == key.lower()), None)
+
+
+def set_env(svc: dict, key: str, value: str) -> None:
+    env = svc.get("environment")
+    if isinstance(env, list):
+        env.append(f"{key}={value}")
+    else:
+        svc["environment"] = dict(env or {}, **{key: value})
+
+
 def service_with_image(config: dict, image: str) -> str | None:
     for name, svc in config["services"].items():
         if svc.get("image") == image:
