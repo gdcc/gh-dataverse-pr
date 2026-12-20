@@ -784,7 +784,7 @@ def _pass_on_pulled_images(state: State) -> None:
             if ref not in heir.pulled_images:
                 heir.pulled_images.append(ref)
                 heir.save()
-            detail(f"Kept {ref}: {label(heir.pr)} uses it, and its down removes it")
+            detail(f"Kept {ref}: {label(heir.pr)} uses it, and its delete removes it")
     state.pulled_images = keep
 
 
