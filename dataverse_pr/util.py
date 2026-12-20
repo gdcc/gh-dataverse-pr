@@ -78,14 +78,14 @@ def detail(message: str) -> None:
 NON_INTERACTIVE = False
 
 
-def ask(question: str, *, auto_approve: bool = False) -> bool:
+def ask(question: str, *, auto_approve: bool = False, flag: str = "--auto-approve") -> bool:
     """A yes/no question at the terminal; no is the default. Without a terminal, no.
     With auto_approve (`--auto-approve`), yes without asking, as Terraform's flag does."""
     if auto_approve:
-        say(f"{paint(question, BOLD)} [y/N] yes (--auto-approve)")
+        say(f"{paint(question, BOLD)} [y/N] yes ({flag})")
         return True
     if NON_INTERACTIVE:
-        say(f"{question} [y/N] no (--json never asks; pass --auto-approve for yes)")
+        say(f"{question} [y/N] no (--json never asks; pass {flag} for yes)")
         return False
     if not sys.stdin.isatty():
         say(f"{question} [y/N] no (no terminal to answer on)")

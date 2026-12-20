@@ -8,14 +8,14 @@ can change in any release. Parse the JSON, never the messages.
 
 ```
 gh dataverse-pr contract
-{"contract": 1, "version": "0.2.0", "reasons": [...]}
+{"contract": 2, "version": "0.3.0", "reasons": [...]}
 ```
 
 Check `contract` before anything else and refuse a number you don't know. `version` is the release
 (Semantic Versioning, see the [changelog](../CHANGELOG.md)): use it to require a release with a fix
 or a field you need. `--json` arrived in 0.2.0. Within a number, fields
 may be **added**, so ignore the ones you don't know. Removing or renaming a field, a reason or an
-exit code, or changing what one means, takes a new number.
+exit code, or changing what one means, takes a new number. [Changes](#changes) lists them.
 
 ## Rules for every `--json` command
 
@@ -23,8 +23,8 @@ exit code, or changing what one means, takes a new number.
   and the output of the programs it starts (Docker Compose, Maven, `gh`), goes to stderr. Show
   stderr to people or log it; don't parse it.
 - **It never asks a question.** Where `up` would ask (building locally, Windows' warning), the answer
-  is no, unless `--auto-approve` is given.
-- Every object has `"contract": 1` and `"ok": true|false`.
+  is no, unless `--auto-approve` is given. Where `delete` would ask, the answer is no unless `--yes` is given.
+- Every object has `"contract": 2` and `"ok": true|false`.
 - **Exit codes:** `0` ok, `1` failed (the JSON says why), `2` bad arguments (no JSON; argparse's
   usage message is on stderr), `130` interrupted.
 
@@ -34,18 +34,19 @@ exit code, or changing what one means, takes a new number.
 
 Returns once Dataverse answers `/api/info/version`, has been bootstrapped and has CI's settings
 applied, or once starting it has failed. If the target is already up and healthy, it returns at
-once with `"already_up": true`.
+once with `"already_up": true`. A stack stopped by `down` is started again as it was: same data,
+images and `url`, no download or build.
 
 | Option | |
 | --- | --- |
 | `--auto-approve` | Build locally if CI has no images (30 to 45 minutes). Without it, `up` fails instead. |
-| `--replace` | Remove a stack this target left behind by a run that didn't finish, then start. A healthy stack is reused. |
+| `--replace` | Remove a stack this target left behind by a run that didn't finish, then start. A healthy stack is reused; a stopped one is started again. |
 
 ### Success
 
 ```json
 {
-  "contract": 1,
+  "contract": 2,
   "ok": true,
   "already_up": false,
   "target": 13017,
@@ -69,8 +70,8 @@ once with `"already_up": true`.
 | --- | --- |
 | `target` | A number for a PR, a string for a branch. |
 | `kind` | `pr` or `branch`. |
-| `health` | `up`, `not_answering` (was up, isn't now) or `not_finished` (never finished starting). After a successful `up`, always `up`. |
-| `url` | Where Dataverse answers, from the host. |
+| `health` | `up`, `stopped` (by `down`: `up` starts it again), `not_answering` (was up, isn't now) or `not_finished` (never finished starting). After a successful `up`, always `up`. |
+| `url` | Where Dataverse answers, from the host. Several stacks can run at once, so don't assume port 8080. |
 | `version` | What `/api/info/version` says, or `null` if it isn't answering. |
 | `commit` | The commit the images were built from: for a PR, usually CI's merge commit, not the PR's head. |
 | `images.source` | `ci` (the PR's CI artifact) or `local` (built on this machine). |
@@ -88,7 +89,7 @@ once with `"already_up": true`.
 
 ```json
 {
-  "contract": 1,
+  "contract": 2,
   "ok": false,
   "target": 12639,
   "reason": "images_expired",
@@ -108,8 +109,10 @@ once with `"already_up": true`.
 | `ci_needs_approval` | CI is waiting for a maintainer to approve it. | A maintainer approves; `--auto-approve` builds the unreviewed code here. |
 | `artifact_forbidden` | GitHub refused to download CI's artifact with this token. | Use a token with Actions read access (see the hint). |
 | `not_found` | No such PR or branch. | Fix the target. |
-| `leftover_stack` | This target has a stack left from a run that didn't finish. | `--replace`, or `down` then `up`. |
-| `other_stack_up` | No longer returned: several stacks run side by side. | - |
+| `no_stack` | `down` was given a target with no stack on this machine. | Nothing to stop. |
+| `not_finished` | `down` was given a stack that never finished starting. | Ask a person whether to `delete` it. |
+| `needs_confirmation` | `delete` wasn't confirmed (`--json` without `--yes`). Nothing was removed. | Ask a person; `down` stops a stack and keeps it. |
+| `leftover_stack` | This target has a stack left from a run that didn't finish. | `--replace`, or ask a person to `delete` it. |
 | `not_isolated` | A compose file shares part of the machine with other stacks (`message` says what), so its stack runs alone. | `down` the other stacks, or wait. |
 | `other_build_running` | Another target is building its images locally; one build runs at a time. | Wait for it, then retry. |
 | `ports_busy` | No free set of ports: every step up (8080, 18080, ...) is taken. | `down` another stack, or free a port (`message` says which and by what). |
@@ -117,17 +120,24 @@ once with `"already_up": true`.
 | `machine_not_ready` | The machine's checks failed. | See stderr, or run `doctor`. |
 | `cannot_build` | No CI images, and this machine can't build locally. | See stderr; `hint` says why there were no images. |
 | `build_failed` | The local build failed. | See `hint` for the log. |
-| `timeout` | Dataverse didn't answer in 15 minutes. | The stack is left for inspection; `down` it. |
-| `bootstrap_failed` | Dataverse started, but bootstrapping it failed twice. | See `hint`; `down` it. |
-| `interrupted` | Stopped by a signal or Ctrl-C. | `down` what was started. |
+| `timeout` | Dataverse didn't answer in 15 minutes. | The stack is left for inspection; a person decides whether to `delete` it. |
+| `bootstrap_failed` | Dataverse started, but bootstrapping it failed twice. | See `hint`; a person decides whether to `delete` it. |
+| `interrupted` | Stopped by a signal or Ctrl-C. | What was started is left; a person decides whether to `delete` it. |
 | `error` | Anything else. | Show `message` and `hint` to a person. |
 
 ## `down <target> --json`
 
-Removes the target's stack and everything it left behind. Succeeds when there's nothing to remove.
+Stops the target's containers and keeps everything else: data, images, files and ports. `up` starts
+it again at the same `url`. Returns the stack as `up`'s success does, with `"health": "stopped"`.
+
+## `delete <target> --json --yes`
+
+Removes the target's stack and everything it left behind, images included. Succeeds when there's
+nothing to remove. Without `--yes` it removes nothing and fails with `needs_confirmation`. A person
+without `--json` is shown what goes and asked.
 
 ```json
-{"contract": 1, "ok": true, "target": 13017}
+{"contract": 2, "ok": true, "target": 13017}
 ```
 
 On failure: the same failure object as `up`.
@@ -135,7 +145,15 @@ On failure: the same failure object as `up`.
 ## `status --json`
 
 ```json
-{"contract": 1, "ok": true, "stacks": [ { ...a stack, as in up's success... } ]}
+{"contract": 2, "ok": true, "stacks": [ { ...a stack, as in up's success... } ]}
 ```
 
 Each stack has the same fields as `up`'s success, without `ok` and `already_up`.
+
+## Changes
+
+- **2** (0.3.0): `down` stops a stack and keeps it; `delete` removes it, as `down` did in 1, and needs
+  `--yes` with `--json`. Several stacks run at once, so `url` may not be port 8080, and
+  `other_stack_up` is gone. New: `health` `stopped`; reasons `no_stack`, `not_finished`,
+  `needs_confirmation`, `not_isolated`, `other_build_running`; field `isolation`.
+- **1** (0.2.0): the first contract.

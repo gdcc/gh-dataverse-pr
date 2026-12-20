@@ -11,7 +11,7 @@ import os
 import sys
 from typing import IO, Optional
 
-CONTRACT = 1
+CONTRACT = 2
 
 # Exit codes
 EXIT_OK = 0
@@ -28,8 +28,10 @@ REASONS = {
     "ci_needs_approval": "CI is waiting for a maintainer to approve it.",
     "artifact_forbidden": "GitHub refused to download CI's artifact with this token.",
     "not_found": "No such pull request or branch.",
+    "no_stack": "The target has no stack on this machine.",
+    "not_finished": "The target's stack never finished starting, so down has nothing to stop.",
+    "needs_confirmation": "delete wasn't confirmed (--json needs --yes).",
     "leftover_stack": "This target has a stack left over from a run that didn't finish.",
-    "other_stack_up": "No longer returned: several stacks run side by side.",
     "not_isolated": "A compose file shares part of the machine with other stacks, so its stack runs alone.",
     "other_build_running": "Another target is building its images on this machine; one build runs at a time.",
     "ports_busy": "A port the stack needs is taken.",

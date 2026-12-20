@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from dataverse_pr.util import DvprError
 from dataverse_pr import cli, github, images, stack, util
 
 BRANCH = github.Branch(repo="IQSS/dataverse", name="develop", title="Merge pull request #1",
@@ -76,14 +77,65 @@ class StateTest(unittest.TestCase):
             self.assertEqual(stack.State.load("develop").ports, [8081])
             self.assertEqual(stack.claimed_ports(1), {8081: "develop"})
 
-    def test_down_removes_a_branch_stack(self):
+    def ready_state(self, tmp):
+        state = stack.State(repo="r", pr="develop", ports=[18080], port_offset=10000, ready=True,
+                            url="http://localhost:18080", project="dvpr-develop")
+        state.save()
+        state.compose_json.write_text('{"services": {}}')
+        return state
+
+    def test_down_stops_and_keeps_everything(self):
+        empty = mock.Mock(stdout=b"", returncode=0)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
+                mock.patch.object(stack, "check_docker"), mock.patch.object(stack, "ok"), \
+                mock.patch.object(stack, "step"), mock.patch.object(stack, "run", return_value=empty) as run:
+            self.ready_state(tmp)
+            stack.down("r", "develop")
+            kept = stack.State.load("develop")
+        self.assertTrue(kept.stopped)
+        self.assertEqual((kept.ports, kept.url), ([18080], "http://localhost:18080"))
+        commands = [c.args[0] for c in run.call_args_list]
+        self.assertEqual(len(commands), 1)
+        self.assertIn("stop", commands[0])
+        self.assertFalse(any(word in cmd for cmd in commands for word in ("rm", "rmi", "down", "-v")))
+
+    def test_down_of_nothing_or_an_unfinished_stack_does_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
+                mock.patch.object(stack, "check_docker"), mock.patch.object(stack, "run") as run:
+            with self.assertRaises(DvprError) as cm:
+                stack.down("r", "develop")
+            self.assertEqual(cm.exception.code, "no_stack")
+            stack.State(repo="r", pr="develop").save()
+            with self.assertRaises(DvprError) as cm:
+                stack.down("r", "develop")
+            self.assertEqual(cm.exception.code, "not_finished")
+        run.assert_not_called()
+
+    def test_up_starts_a_stopped_stack_again_as_it_was(self):
+        empty = mock.Mock(stdout=b"", returncode=0)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
+                mock.patch.object(stack, "api_version", return_value=None), \
+                mock.patch.object(stack, "_wait_ready"), mock.patch.object(stack, "say"), \
+                mock.patch.object(stack, "step"), mock.patch.object(stack, "port_in_use", return_value=False), \
+                mock.patch.object(stack, "run", return_value=empty) as run, \
+                mock.patch.object(stack.github, "get_branch") as fetch:
+            state = self.ready_state(tmp)
+            state.stopped = True
+            state.save()
+            again = stack.up("r", "develop")
+        fetch.assert_not_called()  # no download, no build
+        self.assertIn("start", run.call_args.args[0])
+        self.assertFalse(again.stopped)
+        self.assertEqual(again.url, "http://localhost:18080")
+
+    def test_delete_removes_a_branch_stack(self):
         empty = mock.Mock(stdout=b"", returncode=0)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
                 mock.patch.object(stack, "check_docker"), \
                 mock.patch.object(stack, "run", return_value=empty) as run, \
                 mock.patch.object(images, "pr_tags", return_value=[]):
             stack.State(repo="r", pr="develop", ports=[8080]).save()
-            stack.down("r", "develop")
+            stack.delete("r", "develop")
             self.assertIsNone(stack.State.load("develop"))
         filters = [c.args[0][-1] for c in run.call_args_list if "--filter" in c.args[0]]
         self.assertIn("label=com.docker.compose.project=dvpr-develop", filters)

@@ -28,7 +28,7 @@ gh auth login
 
 The stack uses the compose file's ports: 8080 (Dataverse), 5432 (PostgreSQL), 8983 (Solr) and a few more. If any is taken, by another stack or by a program such as your own Dataverse dev stack, `up` moves all of them 10000 up (18080...), then 20000, as long as they stay under 65536. It only fails, with `ports_busy`, when no such set is free. The message names each port and what's using it. To get the usual ports back:
 
-- another stack: `gh dataverse-pr status`, then `down` it
+- another stack: `gh dataverse-pr status`, then `delete` it (a stack stopped with `down` keeps its ports)
 - your own Dataverse dev stack: stop it with `docker compose down`
 
 ## Not enough memory or disk
@@ -99,11 +99,11 @@ The LocalStack S3 stores need this line in `/etc/hosts`, as in CI:
 
 ## `up` was interrupted
 
-Run `down` for the same PR. It cleans up after a failed or interrupted `up` too.
+Run `delete` for the same PR. It cleans up after a failed or interrupted `up` too.
 
-## `down` says something is left
+## `delete` says something is left
 
-It names what it couldn't remove. That's usually something still using an image. Stop that, then run `down` again.
+It names what it couldn't remove. That's usually something still using an image. Stop that, then run `delete` again.
 
 ## Still stuck
 

@@ -76,11 +76,39 @@ class JsonModeTest(unittest.TestCase):
         self.up(up=cli_up, describe=mock.Mock(return_value={}))
         cli_up.assert_called_once()
 
-    def test_down(self):
-        with mock.patch.object(stack, "down"), mock.patch.object(cli, "require_programs"):
+    def test_down_stops_and_describes(self):
+        with mock.patch.object(stack, "down", return_value=stack.State(repo="r", pr="develop")), \
+                mock.patch.object(stack, "describe", return_value={"target": "develop", "health": "stopped"}), \
+                mock.patch.object(cli, "require_programs"):
             code = cli.main(["down", "develop", "--json"])
         self.assertEqual(code, 0)
+        self.assertEqual(self.result(), {"contract": contract.CONTRACT, "ok": True, "target": "develop", "health": "stopped"})
+
+    def test_delete_with_json_needs_yes(self):
+        with mock.patch.object(stack, "delete") as delete, \
+                mock.patch.object(stack, "what_delete_removes", return_value=["its containers and data"]), \
+                mock.patch.object(cli, "require_programs"):
+            code = cli.main(["delete", "develop", "--json"])
+        self.assertEqual(code, 1)
+        delete.assert_not_called()
+        self.assertEqual(self.result()["reason"], "needs_confirmation")
+
+    def test_delete_with_yes(self):
+        with mock.patch.object(stack, "delete") as delete, \
+                mock.patch.object(stack, "what_delete_removes", return_value=["its containers and data"]), \
+                mock.patch.object(cli, "require_programs"):
+            code = cli.main(["delete", "develop", "--json", "--yes"])
+        self.assertEqual(code, 0)
+        delete.assert_called_once()
         self.assertEqual(self.result(), {"contract": contract.CONTRACT, "ok": True, "target": "develop"})
+
+    def test_delete_of_nothing_doesnt_ask(self):
+        with mock.patch.object(stack, "delete") as delete, \
+                mock.patch.object(stack, "what_delete_removes", return_value=[]), \
+                mock.patch.object(cli, "require_programs"):
+            code = cli.main(["delete", "develop", "--json"])
+        self.assertEqual(code, 0)
+        delete.assert_called_once()
 
     def test_status(self):
         with mock.patch.object(stack, "status_data", return_value=[]):

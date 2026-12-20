@@ -1,4 +1,7 @@
-"""up, down and status: one PR's (or branch's) Dataverse stack, from its CI artifact to nothing left behind.
+"""up, down, delete and status: one PR's (or branch's) Dataverse stack, from its CI artifact to nothing left behind.
+
+`down` only stops a stack's containers: its data, images and ports stay, and `up` starts it again.
+`delete` removes everything below.
 
 Everything a PR's stack leaves on the machine is one of:
   - its working directory, $XDG_STATE_HOME/gh-dataverse-pr/pr-<N> (state.json, compose.json, conf files, WAR)
@@ -8,7 +11,7 @@ Everything a PR's stack leaves on the machine is one of:
 A branch's stack is the same with its name in place of the number: branch-develop, dvpr-develop.
 Several stacks can run at once: the first keeps the compose file's ports, the others move them up
 (ports.py).
-`down` removes all of them. state.json is written before anything else is created, so `down` works
+`delete` removes all of them. state.json is written before anything else is created, so `delete` works
 after a failed or interrupted `up` too.
 """
 from __future__ import annotations
@@ -77,6 +80,8 @@ class State:
     build_volumes: list[str] = field(default_factory=list)
     build_images: list[str] = field(default_factory=list)
     ready: bool = False
+    # Stopped by `down`: containers, data and images are all there, and `up` starts them again
+    stopped: bool = False
 
     @property
     def workdir(self) -> Path:
@@ -143,7 +148,7 @@ def _check_no_leftover(number: Key) -> None:
     """Call under the lock when claiming."""
     if State.load(number):
         raise DvprError(f"{label(number)} has a stack left over from an earlier run that didn't finish.",
-                        hint=f"Remove it with: gh dataverse-pr down {number}", code="leftover_stack")
+                        hint=f"Remove it with: gh dataverse-pr delete {number}", code="leftover_stack")
 
 
 def _check_isolated(state: State) -> None:
@@ -156,7 +161,7 @@ def _check_isolated(state: State) -> None:
     if sharing:
         raise DvprError(f"{label(sharing.pr)}'s stack shares part of this machine with any other stack: "
                         + "; ".join(sharing.shared) + ".",
-                        hint=f"Run it alone: gh dataverse-pr down {sharing.pr} first.", code="not_isolated")
+                        hint=f"Run it alone: stop it first with gh dataverse-pr down {sharing.pr}.", code="not_isolated")
     if state.shared:
         raise DvprError(f"{label(state.pr)}'s compose file shares part of this machine with other stacks: "
                         + "; ".join(state.shared) + ".",
@@ -219,9 +224,11 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
     if is_up(existing):
         ok(f"{label(number)} is already up at {existing.url}")
         return existing
+    if existing and existing.ready and existing.compose_json.exists():
+        return _restart(existing)
     if existing and replace:
         warn(f"{label(number)} has a stack left over from an earlier run: removing it first (--replace).")
-        down(repo, number)
+        delete(repo, number)
     _check_no_leftover(number)  # again under the lock, before claiming ports
 
     if isinstance(number, int):
@@ -269,6 +276,27 @@ def up(repo: str, number: Key, *, auto_approve: bool = False, replace: bool = Fa
     else:
         ref, image_map = _images_from_build(state, src)
     _run_stack(state, ref, image_map, src)
+    return state
+
+
+def _restart(state: State) -> State:
+    """Start a stack that `down` stopped, or whose containers stopped on their own (a reboot), as it was:
+    same data, images and ports. Its containers wait for each other as the compose file says."""
+    step(f"Starting {label(state.pr)} again")
+    with lock.held(state_root()):
+        _check_isolated(state)
+        others = claimed_ports(state.pr)
+        taken = [f"{port} (claimed by {label(others[port])})" for port in state.ports if port in others]
+        taken += [f"{port} (held by {doctor.holder(port)})" for port in state.ports
+                  if port not in others and port_in_use(port)]
+        if taken:
+            raise DvprError("Its ports are in use: " + ", ".join(taken),
+                            hint="Free them, or delete this stack and start it afresh.", code="ports_busy")
+    run(compose.compose_cmd(state.project, state.compose_json, "start"), capture=False)
+    _wait_ready(state)
+    state.stopped = False
+    state.save()
+    say(paint(f"{label(state.pr)} is up: {state.url}", GREEN))
     return state
 
 
@@ -442,7 +470,7 @@ def _run_stack(state: State, ref: str, image_map: dict[str, str], src: Path) -> 
     say(paint(f"{label(number)} is up: {state.url}", GREEN))
     detail("Log in as dataverseAdmin / admin1")
     detail(_origin(state))
-    detail(f"When you're done: gh dataverse-pr down {number}")
+    detail(f"When you're done: gh dataverse-pr down {number} stops it; delete {number} removes it")
 
 
 def _origin(state: State) -> str:
@@ -477,7 +505,7 @@ def _wait_ready(state: State) -> None:
     logs = run(compose.compose_cmd(state.project, state.compose_json, "logs", "--tail", "40", state.app_service),
                check=False).stdout.decode(errors="replace")
     raise DvprError(f"Dataverse didn't answer within {READY_TIMEOUT // 60} minutes. Its last log lines:\n{logs}",
-                    hint=f"The stack is still there to look at. Remove it with: gh dataverse-pr down {state.pr}",
+                    hint=f"The stack is still there to look at. Remove it with: gh dataverse-pr delete {state.pr}",
                     code="timeout")
 
 
@@ -500,10 +528,51 @@ def _bootstrap(state: State, config: dict) -> None:
 
 
 # ---------------------------------------------------------------------------------------------
-# down
+# down: stop, keeping everything
 # ---------------------------------------------------------------------------------------------
 
-def down(repo: str, number: Key) -> None:
+def down(repo: str, number: Key) -> State:
+    """Stop the stack's containers. Its data, images, files and ports stay; `up` starts it again."""
+    check_docker()
+    state = State.load(number)
+    if state is None:
+        raise DvprError(f"{label(number)} has no stack on this machine.", code="no_stack")
+    if not state.ready or not state.compose_json.exists():
+        raise DvprError(f"{label(number)}'s stack never finished starting, so there's nothing to stop.",
+                        hint=f"Remove what it left with: gh dataverse-pr delete {number}", code="not_finished")
+    step(f"Stopping {label(number)}")
+    run(compose.compose_cmd(state.project, state.compose_json, "stop", "-t", "60"), capture=False)
+    state.stopped = True
+    state.save()
+    ok(f"{label(number)} is stopped. Its data and images are kept: up starts it again at {state.url}")
+    return state
+
+
+# ---------------------------------------------------------------------------------------------
+# delete: remove everything
+# ---------------------------------------------------------------------------------------------
+
+def what_delete_removes(number: Key) -> list[str]:
+    """What `delete` would remove, in words, for its question. Empty if there's nothing."""
+    state = State.load(number)
+    tags = images.pr_tags(number)
+    if state is None and not tags:
+        return []
+    found = []
+    if state is not None:
+        found.append(f"its containers and data (database, Solr index, uploaded files) at {state.url or 'no URL yet'}")
+    if tags:
+        if state is not None and state.source == "local":
+            found.append(f"{len(tags)} images built on this machine: getting them back means building again "
+                         f"({build.ESTIMATE})")
+        else:
+            found.append(f"{len(tags)} images from CI: up downloads them again only while CI keeps them (7 days)")
+    if state is not None:
+        found.append(f"its working directory, {state.workdir}")
+    return found
+
+
+def delete(repo: str, number: Key) -> None:
     check_docker()
     state = State.load(number) or State(repo=repo, pr=number)
     project = project_name(number)
@@ -547,7 +616,7 @@ def down(repo: str, number: Key) -> None:
     leftovers = run(["docker", "ps", "-aq", "--filter", project_filter]).stdout.decode().split()
     if leftovers or images.pr_tags(number) or state.workdir.exists():
         raise DvprError(f"Some of {label(number)}'s stack couldn't be removed.",
-                        hint="Run down again, or look for containers, images and volumes named "
+                        hint="Run delete again, or look for containers, images and volumes named "
                              f"{project_name(number)}.")
     ok(f"{label(number)} is gone")
 
@@ -604,7 +673,7 @@ def describe(state: State) -> dict:
         "kind": "pr" if isinstance(state.pr, int) else "branch",
         "repo": state.repo,
         "title": state.title,
-        "health": "up" if version else ("not_answering" if state.ready else "not_finished"),
+        "health": "up" if version else ("stopped" if state.stopped else "not_answering" if state.ready else "not_finished"),
         "url": state.url or None,
         "version": version,
         "commit": state.commit or None,
@@ -630,6 +699,8 @@ def status() -> None:
         version = api_version(state.url) if state.url else None
         if version:
             health = paint(f"up, Dataverse {version}", GREEN)
+        elif state.stopped:
+            health = paint("stopped (up starts it again)", ORANGE)
         elif state.ready:
             health = paint("not answering", RED)
         else:

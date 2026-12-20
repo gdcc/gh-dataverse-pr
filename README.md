@@ -20,25 +20,27 @@ gh dataverse-pr up 12345
 
 When it says Dataverse is up, open <http://localhost:8080> and log in as `dataverseAdmin` / `admin1`.
 
-When you're done:
+When you're done, stop it (`down`) or remove it (`delete`):
 
 ```
 gh dataverse-pr down 12345
+gh dataverse-pr delete 12345
 ```
 
-That's it. `down` removes the containers, volumes, images and files `up` created, and nothing else.
+`down` stops the containers and keeps the data and images, so `up` brings the stack back in a minute. `delete` removes the containers, volumes, images and files `up` created, and nothing else; it shows what goes and asks first.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `gh dataverse-pr up <PR>` | Start a PR's stack. Accepts `12345`, `#12345` or the PR's URL. |
+| `gh dataverse-pr up <PR>` | Start a PR's stack, or start a stopped one again. Accepts `12345`, `#12345` or the PR's URL. |
 | `gh dataverse-pr up develop` | Start a branch's stack, from the images CI built for its latest commit. |
-| `gh dataverse-pr down <PR or branch>` | Stop it and remove everything it left behind. |
-| `gh dataverse-pr status` | Show what's running. |
+| `gh dataverse-pr down <PR or branch>` | Stop it, keeping its data, images and URL. |
+| `gh dataverse-pr delete <PR or branch>` | Remove it and everything it left behind. Asks first; `--yes` doesn't. |
+| `gh dataverse-pr status` | Show what's there and whether it's up or stopped. |
 | `gh dataverse-pr doctor` | Check this machine is ready. `up` runs it for you. |
 
-Scripts and other tools: add `--json` to `up`, `down` or `status` for one JSON object on stdout, with a reason code when something fails. See [the contract](docs/contract.md).
+Scripts and other tools: add `--json` to `up`, `down`, `delete` or `status` for one JSON object on stdout, with a reason code when something fails. See [the contract](docs/contract.md).
 
 ## Good to know
 
@@ -55,7 +57,7 @@ gh extension upgrade dataverse-pr
 
 ## More
 
-- [Usage guide](docs/usage.md): every command, local builds, what `down` removes
+- [Usage guide](docs/usage.md): every command, local builds, what `delete` removes
 - [Troubleshooting](docs/troubleshooting.md): failed checks, ports, DNS, Apple Silicon
 - [How it works](docs/how-it-works.md): where the images come from, CI settings, port claims
 - [The `--json` contract](docs/contract.md): driving gh dataverse-pr from programs

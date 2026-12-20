@@ -54,7 +54,7 @@ The Dataverse UI and API work the same on every stack. Services that send the br
 
 Two local builds don't run at once: the second `up` stops and says so. A CI download beside a build is fine.
 
-If you interrupt `up` (Ctrl-C), run `down` for the same PR to clean up what it started.
+If you interrupt `up` (Ctrl-C), run `delete` for the same PR to clean up what it started.
 
 ## Start a branch: `up develop`
 
@@ -62,7 +62,7 @@ If you interrupt `up` (Ctrl-C), run `down` for the same PR to clean up what it s
 gh dataverse-pr up develop
 ```
 
-Works like a PR, for any branch: `up` uses the images CI built when the branch's latest commit was pushed. This is how to check what's been merged, all of it together, before a release. Stop it with `gh dataverse-pr down develop`.
+Works like a PR, for any branch: `up` uses the images CI built when the branch's latest commit was pushed. This is how to check what's been merged, all of it together, before a release. Stop it with `gh dataverse-pr down develop`, or remove it with `delete`.
 
 A branch's stack is named after the branch (`dvpr-develop`, `~/.local/state/gh-dataverse-pr/branch-develop`), so it never collides with a PR's.
 
@@ -74,23 +74,33 @@ gh dataverse-pr status
 
 Shows each PR's or branch's stack, whether it's healthy, and whether its images came from CI or a local build.
 
-## Stop and clean up: `down`
+## Stop: `down`
 
 ```
 gh dataverse-pr down 12345
 ```
 
-`down` removes:
+Stops the containers and keeps everything else: the database, the Solr index, uploaded files, the images and the ports. `gh dataverse-pr up 12345` starts it again at the same URL in about a minute, with no download or build. A stopped stack still holds its disk space and its ports.
+
+## Remove: `delete`
+
+```
+gh dataverse-pr delete 12345
+```
+
+It lists what goes and asks first: images built locally take a new build (30 to 45 minutes) to get back, and CI's images can only be downloaded again for 7 days. `--yes` skips the question; with `--json` it's required.
+
+`delete` removes:
 
 - the PR's containers, volumes and network
 - its images (`dvpr-12345/...`)
-- public images `up` pulled (postgres, solr, ...) that you didn't have before, unless something else now uses them
+- public images `up` pulled (postgres, solr, ...) that you didn't have before, unless another stack or something else now uses them
 - its working directory, `~/.local/state/gh-dataverse-pr/pr-12345`
 - after a local build: the build cache and buildx builder it added
 
 It doesn't touch anything that was there before. If you had your own `gdcc/dataverse` images, they're put back.
 
-`down` checks its work at the end and tells you if anything is left.
+`delete` checks its work at the end and tells you if anything is left.
 
 ## Building locally
 
